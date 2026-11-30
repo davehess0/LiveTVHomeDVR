@@ -1,0 +1,16 @@
+# Live TV Home DVR
+#   docker compose up -d      then open http://<this machine>:8866
+services:
+  dvr:
+    image: ghcr.io/davehess0/livetvhomedvr:latest
+    container_name: livetvhomedvr
+    # Host networking lets the server find HDHomeRun tuners (they answer a network broadcast).
+    network_mode: host
+    environment:
+      - TZ=America/Chicago          # your time zone: recording names and the guide use it
+      # - DVR_API_KEY=pick-a-long-random-key   # require a key (set it in the launcher too)
+      # - DVR_LISTEN=:8866
+    volumes:
+      - ./config:/config
+      - ./recordings:/recordings   # on a NAS, point this at a shared folder
+    restart: unless-stopped

@@ -1,0 +1,3 @@
+*_test.go
+*.md
+docker-compose.yml

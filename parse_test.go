@@ -1,0 +1,136 @@
+package main
+
+import (
+	"encoding/binary"
+	"hash/crc32"
+	"strings"
+	"testing"
+	"time"
+)
+
+const samplePlaylist = `#EXTM3U url-tvg="http://example.com/guide.xml.gz,http://example.com/other.xml"
+#EXTINF:-1 tvg-id="bbcamerica.us" tvg-name="BBC America" tvg-logo="http://x/l.png" group-title="Entertainment",US: BBC America (D) HD
+http://example.com/1.ts
+#EXTINF:-1 tvg-chno="7" group-title="News, Weather",Local, "Seven"
+http://example.com/7.m3u8
+#EXTINF:-1 group-title="Hidden",Shopping
+http://example.com/9.ts
+#EXTINF:-1,Not a stream
+javascript:alert(1)
+`
+
+func TestParseM3U(t *testing.T) {
+	entries, header, err := parseM3U(strings.NewReader(samplePlaylist))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if header != "http://example.com/guide.xml.gz" {
+		t.Errorf("guide address = %q", header)
+	}
+	if len(entries) != 3 {
+		t.Fatalf("got %d entries, want 3 (the javascript: line isn't a stream)", len(entries))
+	}
+	if e := entries[0]; e.tvgID != "bbcamerica.us" || e.group != "Entertainment" || e.name != "US: BBC America (D) HD" {
+		t.Errorf("first entry = %+v", e)
+	}
+	if e := entries[1]; e.chno != "7" || e.group != "News, Weather" || e.name != `"Seven"` {
+		t.Errorf("second entry = %+v (title follows the last comma outside quotes)", e)
+	}
+}
+
+func TestLooseNames(t *testing.T) {
+	for in, want := range map[string]string{
+		"US: BBC America (D) HD": "bbcamerica",
+		"BBC America":            "bbcamerica",
+		"bbcamerica.us":          "bbcamerica",
+		"UK | Sky News [FHD]":    "skynews",
+	} {
+		if got := loose(in); got != want {
+			t.Errorf("loose(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestXMLTV(t *testing.T) {
+	now := time.Date(2026, 11, 30, 18, 0, 0, 0, time.UTC)
+	chans := []*Channel{
+		{ID: "a", guideKeys: []string{"id:bbcamericaus", "name:bbcamerica"}},
+		{ID: "b", guideKeys: []string{"name:localseven"}},
+	}
+	doc := `<?xml version="1.0"?><tv>
+<channel id="bbcamerica.us"><display-name>BBC America</display-name></channel>
+<channel id="x7"><display-name>Local Seven</display-name></channel>
+<programme start="20261130180000 +0000" stop="20261130190000 +0000" channel="bbcamerica.us">
+  <title>Doctor Who</title><sub-title>Blink</sub-title><desc>Don't blink.</desc>
+  <episode-num system="xmltv_ns">2.9.</episode-num><new/><category>Drama</category>
+</programme>
+<programme start="20261130190000" stop="20261130193000" channel="x7"><title>News</title>
+  <episode-num system="onscreen">S12E40</episode-num></programme>
+<programme start="20261101190000 +0000" stop="20261101193000 +0000" channel="x7"><title>Long gone</title></programme>
+</tv>`
+	g, err := parseXMLTV(strings.NewReader(doc), chans, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(g["a"]) != 1 || len(g["b"]) != 1 {
+		t.Fatalf("got %d and %d airings, want 1 and 1 (the old one is outside the window)", len(g["a"]), len(g["b"]))
+	}
+	a := g["a"][0]
+	if a.Title != "Doctor Who" || a.EpisodeTitle != "Blink" || a.Episode != "S03E10" || !a.First || a.Start != now.Unix() {
+		t.Errorf("airing = %+v", a)
+	}
+	if b := g["b"][0]; b.Episode != "S12E40" || b.Start != now.Add(time.Hour).Unix() {
+		t.Errorf("a time with no zone should be UTC; got %+v", b)
+	}
+}
+
+func TestNumberOrder(t *testing.T) {
+	in := []string{"1003", "5.1", "4.10", "4.2", "1000", "13.1"}
+	want := []string{"4.2", "4.10", "5.1", "13.1", "1000", "1003"}
+	for i := 0; i < len(in); i++ {
+		for j := i + 1; j < len(in); j++ {
+			if numberLess(in[j], in[i]) {
+				in[i], in[j] = in[j], in[i]
+			}
+		}
+	}
+	if strings.Join(in, ",") != strings.Join(want, ",") {
+		t.Errorf("order = %v, want %v", in, want)
+	}
+}
+
+func TestDiscoverReply(t *testing.T) {
+	url := "http://192.168.1.166:80"
+	tags := []byte{hdhrTagDeviceID, 4, 0x10, 0x4C, 0xEB, 0xCF, hdhrTagBaseURL, byte(len(url))}
+	tags = append(tags, url...)
+	p := binary.BigEndian.AppendUint16(nil, hdhrDiscoverReply)
+	p = binary.BigEndian.AppendUint16(p, uint16(len(tags)))
+	p = append(p, tags...)
+	p = binary.LittleEndian.AppendUint32(p, crc32.ChecksumIEEE(p))
+	if got := parseDiscoverReply(p, "192.168.1.166"); got != url {
+		t.Errorf("base URL = %q", got)
+	}
+	p[len(p)-1] ^= 0xFF
+	if got := parseDiscoverReply(p, "192.168.1.166"); got != "" {
+		t.Errorf("a damaged reply should be ignored, got %q", got)
+	}
+}
+
+func TestRecordingFile(t *testing.T) {
+	r := Recording{Title: "Law & Order: SVU", Episode: "S25E03", EpisodeTitle: "Who/What?", Start: time.Date(2026, 11, 30, 20, 0, 0, 0, time.Local).Unix()}
+	got := strings.ReplaceAll(recordingFile(r), "\\", "/")
+	want := "Law & Order SVU/Law & Order SVU - S25E03 - WhoWhat (2026-11-30 2000).ts"
+	if got != want {
+		t.Errorf("file = %q, want %q", got, want)
+	}
+}
+
+func TestXtreamGuide(t *testing.T) {
+	got := xtreamGuide("http://host:8080/get.php?username=u&password=p&type=m3u_plus")
+	if got != "http://host:8080/xmltv.php?password=p&username=u" {
+		t.Errorf("guide = %q", got)
+	}
+	if xtreamGuide("http://host/list.m3u") != "" {
+		t.Error("only get.php links have an Xtream guide")
+	}
+}

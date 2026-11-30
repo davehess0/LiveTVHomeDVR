@@ -1,0 +1,463 @@
+package main
+
+import (
+	"crypto/subtle"
+	_ "embed"
+	"encoding/json"
+	"encoding/xml"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+//go:embed web/index.html
+var indexHTML []byte
+
+func (a *App) routes() http.Handler {
+	m := http.NewServeMux()
+	m.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Write(indexHTML)
+	})
+	m.HandleFunc("GET /api/status", a.apiStatus)
+	m.HandleFunc("GET /api/channels", a.apiChannels)
+	m.HandleFunc("GET /api/guide", a.apiGuide)
+	m.HandleFunc("GET /api/recordings", a.apiRecordings)
+	m.HandleFunc("POST /api/recordings", a.apiRecord)
+	m.HandleFunc("DELETE /api/recordings/{id}", a.apiDeleteRecording)
+	m.HandleFunc("GET /api/recordings/{id}/stream", a.apiRecordingStream)
+	m.HandleFunc("PUT /api/recordings/{id}/progress", a.apiProgress)
+	m.HandleFunc("GET /api/sources", a.apiSources)
+	m.HandleFunc("POST /api/sources", a.apiAddSource)
+	m.HandleFunc("DELETE /api/sources/{id}", a.apiDeleteSource)
+	m.HandleFunc("POST /api/refresh", func(w http.ResponseWriter, r *http.Request) {
+		a.requestRefresh()
+		writeJSON(w, map[string]string{"status": "refreshing"})
+	})
+	m.HandleFunc("GET /live/{id}", a.live)
+	m.HandleFunc("GET /channels.m3u", a.playlist)
+	m.HandleFunc("GET /xmltv.xml", a.xmltv)
+	return a.auth(m)
+}
+
+// auth: with DVR_API_KEY set, every request needs it, as an X-Api-Key header or ?key= (players
+// that only take a link, like the playlist's stream addresses, use the second). The page itself
+// loads without it and asks for the key.
+func (a *App) auth(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if a.apiKey == "" || r.URL.Path == "/" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		got := r.Header.Get("X-Api-Key")
+		if got == "" {
+			got = r.URL.Query().Get("key")
+		}
+		if subtle.ConstantTimeCompare([]byte(got), []byte(a.apiKey)) != 1 {
+			http.Error(w, "This server needs its API key (X-Api-Key header or ?key=).", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func fail(w http.ResponseWriter, code int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
+}
+
+func (a *App) apiStatus(w http.ResponseWriter, r *http.Request) {
+	a.mu.RLock()
+	type src struct {
+		Source
+		*SourceStatus
+		InUse int `json:"inUse"`
+	}
+	leases := a.tuners.snapshot()
+	var sources []src
+	for _, s := range a.settings.Sources {
+		st := a.srcStatus[s.ID]
+		if st == nil {
+			st = &SourceStatus{}
+		}
+		n := 0
+		for _, l := range leases {
+			if l.Source == s.ID {
+				n++
+			}
+		}
+		sources = append(sources, src{s, st, n})
+	}
+	channels := len(a.channels)
+	a.mu.RUnlock()
+	recording := 0
+	for _, x := range a.recs.all() {
+		if x.Status == "recording" {
+			recording++
+		}
+	}
+	writeJSON(w, map[string]any{
+		"name": "Live TV Home DVR", "version": version, "uptimeSec": int64(time.Since(a.started).Seconds()),
+		"channels": channels, "recordingNow": recording, "sources": sources, "streams": leases,
+		"diskFreeBytes": diskFree(a.recDir), "time": time.Now().Unix(),
+	})
+}
+
+func (a *App) apiChannels(w http.ResponseWriter, r *http.Request) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	writeJSON(w, a.channels)
+}
+
+// GET /api/guide?start=<unix>&hours=<n>&channel=<id>: each channel with its airings in that window.
+func (a *App) apiGuide(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	start, _ := strconv.ParseInt(q.Get("start"), 10, 64)
+	if start == 0 {
+		start = time.Now().Unix()
+	}
+	hours, _ := strconv.Atoi(q.Get("hours"))
+	if hours <= 0 {
+		hours = 6
+	}
+	if hours > 24*14 {
+		hours = 24 * 14
+	}
+	end := start + int64(hours)*3600
+	only := q.Get("channel")
+	type row struct {
+		Channel *Channel `json:"channel"`
+		Airings []Airing `json:"airings"`
+	}
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	out := []row{}
+	for _, c := range a.channels {
+		if only != "" && c.ID != only {
+			continue
+		}
+		list := []Airing{}
+		for _, x := range a.guide[c.ID] {
+			if x.End > start && x.Start < end {
+				list = append(list, x)
+			}
+		}
+		out = append(out, row{c, list})
+	}
+	writeJSON(w, out)
+}
+
+func (a *App) apiRecordings(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, a.recs.all())
+}
+
+// POST /api/recordings {"channelId": "...", "start": <unix>} records the show on at that time;
+// add "end" and "title" to record a stretch of time the guide doesn't list.
+func (a *App) apiRecord(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ChannelID string `json:"channelId"`
+		Start     int64  `json:"start"`
+		End       int64  `json:"end"`
+		Title     string `json:"title"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
+		fail(w, 400, "send JSON: {\"channelId\": ..., \"start\": unix seconds}")
+		return
+	}
+	if req.Start == 0 {
+		req.Start = time.Now().Unix()
+	}
+	rec, err := a.schedule(req.ChannelID, req.Start, req.End, req.Title)
+	if err != nil {
+		fail(w, 400, err.Error())
+		return
+	}
+	a.tick() // something on now starts right away
+	rec, _ = a.recs.get(rec.ID)
+	writeJSON(w, rec)
+}
+
+// DELETE /api/recordings/{id}: cancel a scheduled one, stop one in progress (what was recorded is
+// kept), or remove one from the library (?deleteFile=1 also deletes the file).
+func (a *App) apiDeleteRecording(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	rec, ok := a.recs.get(id)
+	if !ok {
+		fail(w, 404, "no such recording")
+		return
+	}
+	switch rec.Status {
+	case "recording":
+		a.stopRecording(id)
+		writeJSON(w, map[string]string{"status": "stopping"})
+		return
+	}
+	if r.URL.Query().Get("deleteFile") == "1" && rec.File != "" {
+		path := filepath.Join(a.recDir, rec.File)
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			fail(w, 500, "couldn't delete the file: "+err.Error())
+			return
+		}
+		_ = os.Remove(filepath.Dir(path)) // the show's folder, if that was its last episode
+	}
+	a.recs.mu.Lock()
+	delete(a.recs.items, id)
+	a.recs.mu.Unlock()
+	a.recs.save()
+	writeJSON(w, map[string]string{"status": "removed"})
+}
+
+// GET /api/recordings/{id}/stream plays the file, with seeking (HTTP ranges). It works while the
+// recording is still going, up to what's been written so far.
+func (a *App) apiRecordingStream(w http.ResponseWriter, r *http.Request) {
+	rec, ok := a.recs.get(r.PathValue("id"))
+	if !ok || rec.File == "" {
+		fail(w, 404, "no such recording")
+		return
+	}
+	f, err := os.Open(filepath.Join(a.recDir, rec.File))
+	if err != nil {
+		fail(w, 404, "the file is missing")
+		return
+	}
+	defer f.Close()
+	st, _ := f.Stat()
+	w.Header().Set("Content-Type", "video/mp2t")
+	http.ServeContent(w, r, filepath.Base(rec.File), st.ModTime(), f)
+}
+
+// PUT /api/recordings/{id}/progress {"position": seconds, "watched": bool}
+func (a *App) apiProgress(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Position int64 `json:"position"`
+		Watched  *bool `json:"watched"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<12)).Decode(&req); err != nil {
+		fail(w, 400, "send JSON: {\"position\": seconds}")
+		return
+	}
+	id := r.PathValue("id")
+	if _, ok := a.recs.get(id); !ok {
+		fail(w, 404, "no such recording")
+		return
+	}
+	a.recs.update(id, func(x *Recording) {
+		x.Position = req.Position
+		if req.Watched != nil {
+			x.Watched = *req.Watched
+		}
+	})
+	writeJSON(w, map[string]string{"status": "saved"})
+}
+
+func (a *App) apiSources(w http.ResponseWriter, r *http.Request) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	writeJSON(w, a.settings.Sources)
+}
+
+// POST /api/sources {"kind": "m3u", "name": ..., "url": ..., "guide": ..., "tuners": n}
+// or {"kind": "hdhomerun", "url": "http://192.168.1.50"} for a tuner discovery can't see.
+func (a *App) apiAddSource(w http.ResponseWriter, r *http.Request) {
+	var s Source
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&s); err != nil {
+		fail(w, 400, "send JSON with kind, name and url")
+		return
+	}
+	s.URL = strings.TrimSpace(s.URL)
+	if s.Kind == "hdhomerun" && s.URL != "" && !strings.Contains(s.URL, "://") {
+		s.URL = "http://" + s.URL
+	}
+	if u, err := url.Parse(s.URL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		fail(w, 400, "the address must start with http:// or https://")
+		return
+	}
+	if s.Kind != "m3u" && s.Kind != "hdhomerun" {
+		fail(w, 400, "kind must be m3u or hdhomerun")
+		return
+	}
+	if s.Name == "" {
+		s.Name = map[string]string{"m3u": "IPTV", "hdhomerun": "HDHomeRun"}[s.Kind]
+	}
+	s.ID = s.Kind + "-" + newID()
+	a.mu.Lock()
+	a.settings.Sources = append(a.settings.Sources, s)
+	a.mu.Unlock()
+	if err := a.saveSettings(); err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
+	a.requestRefresh()
+	writeJSON(w, s)
+}
+
+func (a *App) apiDeleteSource(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	a.mu.Lock()
+	found := false
+	for i, s := range a.settings.Sources {
+		if s.ID == id {
+			a.settings.Sources = append(a.settings.Sources[:i], a.settings.Sources[i+1:]...)
+			found = true
+			// A tuner removed by hand shouldn't come straight back from discovery.
+			if s.Kind == "hdhomerun" {
+				a.settings.AutoHDHomeRun = false
+			}
+			break
+		}
+	}
+	a.mu.Unlock()
+	if !found {
+		fail(w, 404, "no such source")
+		return
+	}
+	if err := a.saveSettings(); err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
+	a.requestRefresh()
+	writeJSON(w, map[string]string{"status": "removed"})
+}
+
+// ---- live TV ----
+
+// GET /live/{id}: the channel's stream, through one of the server's tuners. A recording that needs
+// the tuner takes it back, which ends this stream.
+func (a *App) live(w http.ResponseWriter, r *http.Request) {
+	ch, _ := a.channel(r.PathValue("id"))
+	if ch == nil {
+		http.Error(w, "No such channel", 404)
+		return
+	}
+	ctx, cancel := contextWithCancel(r)
+	defer cancel()
+	lease := a.tuners.acquire(ch.Source, "live", ch.Number+" "+ch.Name+" · "+clientName(r), cancel)
+	if lease == nil {
+		http.Error(w, "All tuners are busy recording", http.StatusServiceUnavailable)
+		return
+	}
+	defer a.tuners.release(lease)
+	log.Printf("Live: %s %s for %s", ch.Number, ch.Name, clientName(r))
+	w.Header().Set("Content-Type", "video/mp2t")
+	w.Header().Set("Cache-Control", "no-store")
+	fw := flushWriter{w: w}
+	if f, ok := w.(http.Flusher); ok {
+		fw.f = f
+	}
+	err := copyStream(ctx, ch.Upstream, fw, nil)
+	if err != nil && r.Context().Err() == nil {
+		log.Printf("Live: %s ended (%v)", ch.Number, err)
+	}
+}
+
+type flushWriter struct {
+	w http.ResponseWriter
+	f http.Flusher
+}
+
+func (fw flushWriter) Write(p []byte) (int, error) {
+	n, err := fw.w.Write(p)
+	if fw.f != nil {
+		fw.f.Flush()
+	}
+	return n, err
+}
+
+func clientName(r *http.Request) string {
+	host := r.RemoteAddr
+	if i := strings.LastIndex(host, ":"); i > 0 {
+		host = host[:i]
+	}
+	return host
+}
+
+// ---- M3U + XMLTV: any IPTV player (and today's launcher, as an IPTV source) can use these ----
+
+func baseURL(r *http.Request) string {
+	scheme := "http"
+	if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
+		scheme = "https"
+	}
+	return scheme + "://" + r.Host
+}
+
+func (a *App) keyParam(sep string) string {
+	if a.apiKey == "" {
+		return ""
+	}
+	return sep + "key=" + url.QueryEscape(a.apiKey)
+}
+
+func (a *App) playlist(w http.ResponseWriter, r *http.Request) {
+	base := baseURL(r)
+	w.Header().Set("Content-Type", "audio/x-mpegurl; charset=utf-8")
+	fmt.Fprintf(w, "#EXTM3U url-tvg=\"%s/xmltv.xml%s\"\n", base, a.keyParam("?"))
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	q := func(s string) string { return strings.ReplaceAll(s, `"`, "'") }
+	for _, c := range a.channels {
+		fmt.Fprintf(w, "#EXTINF:-1 tvg-id=\"%s\" tvg-chno=\"%s\" tvg-name=\"%s\" tvg-logo=\"%s\" group-title=\"%s\",%s\n%s/live/%s%s\n",
+			q(c.ID), q(c.Number), q(c.Name), q(c.Logo), q(c.SourceName), strings.ReplaceAll(c.Name, "\n", " "),
+			base, url.PathEscape(c.ID), a.keyParam("?"))
+	}
+}
+
+func (a *App) xmltv(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+	io.WriteString(w, xml.Header+"<tv generator-info-name=\"Live TV Home DVR\">\n")
+	esc := func(s string) string {
+		var b strings.Builder
+		_ = xml.EscapeText(&b, []byte(s))
+		return b.String()
+	}
+	ts := func(t int64) string { return time.Unix(t, 0).UTC().Format("20060102150405 -0700") }
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	for _, c := range a.channels {
+		fmt.Fprintf(w, "<channel id=\"%s\"><display-name>%s</display-name><display-name>%s</display-name>",
+			esc(c.ID), esc(c.Name), esc(c.Number))
+		if c.Logo != "" {
+			fmt.Fprintf(w, "<icon src=\"%s\"/>", esc(c.Logo))
+		}
+		io.WriteString(w, "</channel>\n")
+	}
+	for _, c := range a.channels {
+		for _, p := range a.guide[c.ID] {
+			fmt.Fprintf(w, "<programme start=\"%s\" stop=\"%s\" channel=\"%s\"><title>%s</title>",
+				ts(p.Start), ts(p.End), esc(c.ID), esc(p.Title))
+			if p.EpisodeTitle != "" {
+				fmt.Fprintf(w, "<sub-title>%s</sub-title>", esc(p.EpisodeTitle))
+			}
+			if p.Synopsis != "" {
+				fmt.Fprintf(w, "<desc>%s</desc>", esc(p.Synopsis))
+			}
+			for _, cat := range p.Categories {
+				fmt.Fprintf(w, "<category>%s</category>", esc(cat))
+			}
+			if p.Image != "" {
+				fmt.Fprintf(w, "<icon src=\"%s\"/>", esc(p.Image))
+			}
+			if p.Episode != "" {
+				fmt.Fprintf(w, "<episode-num system=\"onscreen\">%s</episode-num>", esc(p.Episode))
+			}
+			if p.First {
+				io.WriteString(w, "<new/>")
+			}
+			io.WriteString(w, "</programme>\n")
+		}
+	}
+	io.WriteString(w, "</tv>\n")
+}

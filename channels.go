@@ -1,0 +1,186 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Channel is one channel, from any source.
+type Channel struct {
+	ID         string `json:"id"`     // stable: recordings refer to it
+	Number     string `json:"number"` // what the remote shows: "4.1", "1003"
+	Name       string `json:"name"`
+	Logo       string `json:"logo,omitempty"`
+	Group      string `json:"group,omitempty"`
+	HD         bool   `json:"hd,omitempty"`
+	Source     string `json:"source"` // Source.ID
+	SourceName string `json:"sourceName"`
+	Upstream   string `json:"-"` // where the stream really is
+	guideKeys  []string
+}
+
+// Airing is one showing of a program on a channel.
+type Airing struct {
+	Start        int64    `json:"start"` // Unix seconds
+	End          int64    `json:"end"`
+	Title        string   `json:"title"`
+	EpisodeTitle string   `json:"episodeTitle,omitempty"`
+	Episode      string   `json:"episode,omitempty"` // "S02E05"
+	Synopsis     string   `json:"synopsis,omitempty"`
+	Image        string   `json:"image,omitempty"`
+	SeriesID     string   `json:"seriesId,omitempty"`
+	First        bool     `json:"first,omitempty"` // a new episode, not a rerun
+	Categories   []string `json:"categories,omitempty"`
+}
+
+// SourceStatus is how a source's last load went.
+type SourceStatus struct {
+	Channels int    `json:"channels"`
+	Airings  int    `json:"airings"`
+	Tuners   int    `json:"tunerCount"`
+	Error    string `json:"error,omitempty"`
+	LoadedAt int64  `json:"loadedAt,omitempty"`
+}
+
+const refreshEvery = 2 * time.Hour
+
+func (a *App) refreshLoop(ctx context.Context) {
+	for {
+		a.reload(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-a.refresh:
+		case <-time.After(refreshEvery):
+		}
+	}
+}
+
+// requestRefresh asks for a reload soon (several requests in a row become one reload).
+func (a *App) requestRefresh() {
+	select {
+	case a.refresh <- struct{}{}:
+	default:
+	}
+}
+
+// reload reads every source again: channels first, then their guides.
+func (a *App) reload(ctx context.Context) {
+	t0 := time.Now()
+	a.mu.RLock()
+	auto := a.settings.AutoHDHomeRun
+	a.mu.RUnlock()
+	if auto {
+		a.addFoundTuners(ctx)
+	}
+	a.mu.RLock()
+	sources := append([]Source(nil), a.settings.Sources...)
+	a.mu.RUnlock()
+
+	var chans []*Channel
+	guide := map[string][]Airing{}
+	status := map[string]*SourceStatus{}
+	taken := map[string]bool{}
+	limits := map[string]int{}
+	for _, s := range sources {
+		st := &SourceStatus{}
+		status[s.ID] = st
+		var got []*Channel
+		var g map[string][]Airing
+		var tuners int
+		var err error
+		switch s.Kind {
+		case "hdhomerun":
+			got, g, tuners, err = loadHDHomeRun(ctx, s)
+		case "m3u":
+			got, g, err = loadM3U(ctx, s, taken)
+			tuners = s.Tuners
+		default:
+			err = fmt.Errorf("unknown source type %q", s.Kind)
+		}
+		st.Tuners = tuners
+		limits[s.ID] = tuners
+		if err != nil {
+			st.Error = err.Error()
+			log.Printf("%s: %v", s.Name, err)
+		}
+		if err != nil && len(got) == 0 {
+			// Keep what this source had last time, so a short outage doesn't empty the channel list.
+			a.mu.RLock()
+			for _, c := range a.channels {
+				if c.Source == s.ID && !taken[c.Number] {
+					taken[c.Number] = true
+					chans = append(chans, c)
+					guide[c.ID] = a.guide[c.ID]
+				}
+			}
+			a.mu.RUnlock()
+			continue
+		}
+		for _, c := range got {
+			if taken[c.Number] {
+				continue // the same channel from a second tuner with the same lineup
+			}
+			taken[c.Number] = true
+			chans = append(chans, c)
+			if g != nil {
+				guide[c.ID] = g[c.ID]
+				st.Airings += len(g[c.ID])
+			}
+			st.Channels++
+		}
+		st.LoadedAt = time.Now().Unix()
+		log.Printf("%s: %d channels, %d guide entries", s.Name, st.Channels, st.Airings)
+	}
+	sort.SliceStable(chans, func(i, j int) bool { return numberLess(chans[i].Number, chans[j].Number) })
+
+	byID := make(map[string]*Channel, len(chans))
+	for _, c := range chans {
+		byID[c.ID] = c
+	}
+	a.mu.Lock()
+	a.channels, a.byID, a.guide, a.srcStatus = chans, byID, guide, status
+	a.mu.Unlock()
+	a.tuners.setLimits(limits)
+	log.Printf("Loaded %d channels from %d sources in %.1f s", len(chans), len(sources), time.Since(t0).Seconds())
+}
+
+// numberLess orders "4.1" < "4.10" < "5.1" < "1003": by each dotted part as a number.
+func numberLess(a, b string) bool {
+	pa, pb := strings.Split(a, "."), strings.Split(b, ".")
+	for i := 0; i < len(pa) && i < len(pb); i++ {
+		x, errX := strconv.Atoi(pa[i])
+		y, errY := strconv.Atoi(pb[i])
+		if errX == nil && errY == nil && x != y {
+			return x < y
+		}
+		if errX != nil || errY != nil {
+			if pa[i] != pb[i] {
+				return pa[i] < pb[i]
+			}
+		}
+	}
+	return len(pa) < len(pb)
+}
+
+// channel returns a channel and its guide (nil if there's no such channel).
+func (a *App) channel(id string) (*Channel, []Airing) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.byID[id], a.guide[id]
+}
+
+// airingAt is the airing on a channel at a time, if the guide has one.
+func airingAt(list []Airing, t int64) *Airing {
+	for i := range list {
+		if list[i].Start <= t && t < list[i].End {
+			return &list[i]
+		}
+	}
+	return nil
+}

@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live TV Home DVR</title>
+<style>
+:root {
+  --bg: #f3f5f8; --panel: #fff; --fg: #161a21; --muted: #5a6373; --line: #d3d9e2;
+  --accent: #2a63d4; --rec: #d23a3a; --ok: #1f8a4c; --warn: #b7791f;
+  font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #0f1216; --panel: #181c23; --fg: #e6e9ee; --muted: #9aa3b2; --line: #2c333e;
+          --accent: #78a6ff; --rec: #ff6f6f; --ok: #4cc38a; --warn: #e3b04b; color-scheme: dark; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; padding: 16px 20px; border-bottom: 1px solid var(--line); background: var(--panel); }
+header h1 { font-size: 18px; margin: 0; }
+#summary { color: var(--muted); font-size: 14px; }
+nav { display: flex; gap: 4px; margin-left: auto; }
+nav button { background: none; border: 0; color: var(--muted); font: inherit; padding: 6px 12px; border-radius: 6px; cursor: pointer; }
+nav button[aria-selected="true"] { background: var(--bg); color: var(--fg); font-weight: 600; }
+main { padding: 20px; max-width: 1200px; margin: 0 auto; }
+section[hidden] { display: none; }
+h2 { font-size: 16px; margin: 24px 0 8px; }
+h2:first-child { margin-top: 0; }
+.row { display: grid; grid-template-columns: 170px 1fr; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line); align-items: start; }
+.ch b { display: block; }
+.ch span { color: var(--muted); font-size: 13px; }
+.airings { display: flex; gap: 6px; overflow-x: auto; min-width: 0; padding-bottom: 2px; }
+.air { flex: 0 0 auto; width: 190px; text-align: left; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; color: var(--fg); font: inherit; cursor: pointer; }
+.air:hover, .air:focus-visible { border-color: var(--accent); outline: none; }
+.air .t { font-size: 12px; color: var(--muted); }
+.air .n { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.air.sched { border-color: var(--rec); }
+.air.sched .t::after { content: " · will record"; color: var(--rec); }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; display: flex; gap: 12px; align-items: center; margin-bottom: 8px; }
+.card .main { flex: 1; min-width: 0; }
+.card .sub { color: var(--muted); font-size: 13px; }
+.pill { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 99px; border: 1px solid currentColor; white-space: nowrap; }
+.pill.recording { color: var(--rec); }
+.pill.scheduled { color: var(--accent); }
+.pill.done { color: var(--ok); }
+.pill.failed { color: var(--warn); }
+button.act { font: inherit; font-size: 13px; padding: 5px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); cursor: pointer; }
+button.act:hover { border-color: var(--accent); }
+form { display: grid; gap: 8px; max-width: 560px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px; }
+label { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
+input, select { font: inherit; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); }
+.err { color: var(--warn); font-size: 13px; }
+#toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: var(--fg); color: var(--bg); padding: 8px 14px; border-radius: 8px; font-size: 14px; }
+.muted { color: var(--muted); }
+code { font-size: 13px; background: var(--bg); padding: 1px 5px; border-radius: 4px; word-break: break-all; }
+@media (max-width: 640px) { .row { grid-template-columns: 1fr; } nav { margin-left: 0; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Live TV Home DVR</h1>
+  <div id="summary">Loading…</div>
+  <nav>
+    <button data-tab="guide" aria-selected="true">Guide</button>
+    <button data-tab="recordings">Recordings</button>
+    <button data-tab="sources">Sources</button>
+  </nav>
+</header>
+<main>
+  <section id="keybox" hidden>
+    <form id="keyform">
+      <label>This server needs its API key (DVR_API_KEY)<input id="key" type="password" autocomplete="off"></label>
+      <button class="act">Use key</button>
+    </form>
+  </section>
+  <section id="guide"><p class="muted">Click a show to record it.</p><div id="guidelist"></div></section>
+  <section id="recordings" hidden></section>
+  <section id="sources" hidden>
+    <div id="srclist"></div>
+    <h2>Add an IPTV source</h2>
+    <form id="addm3u">
+      <label>Name<input id="m3uname" placeholder="My provider"></label>
+      <label>Playlist (M3U) address<input id="m3uurl" required placeholder="http://…/playlist.m3u"></label>
+      <label>Guide (XMLTV) address, optional<input id="m3uguide" placeholder="Blank = the playlist's own guide"></label>
+      <label>Streams allowed at once (0 = no limit)<input id="m3utuners" type="number" min="0" value="0"></label>
+      <button class="act">Add source</button>
+    </form>
+    <h2>Add an HDHomeRun by address</h2>
+    <p class="muted">Only needed if it isn't found on its own (the container needs host networking to find it).</p>
+    <form id="addhdhr">
+      <label>Address<input id="hdhrurl" required placeholder="192.168.1.50"></label>
+      <button class="act">Add tuner</button>
+    </form>
+    <h2>Use with any IPTV player</h2>
+    <p class="muted">Playlist <code id="m3ulink"></code><br>Guide <code id="xmllink"></code></p>
+  </section>
+</main>
+<div id="toast" hidden></div>
+<script>
+const $ = s => document.querySelector(s);
+let key = ''; try { key = localStorage.getItem('dvrKey') || ''; } catch (e) {}
+let scheduled = new Set();
+
+async function api(path, opts = {}) {
+  opts.headers = Object.assign({}, opts.headers, key ? {'X-Api-Key': key} : {});
+  if (opts.body && typeof opts.body !== 'string') { opts.body = JSON.stringify(opts.body); opts.headers['Content-Type'] = 'application/json'; }
+  const r = await fetch(path, opts);
+  if (r.status === 401) { $('#keybox').hidden = false; throw new Error('API key needed'); }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+  return j;
+}
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(toast.h); toast.h = setTimeout(() => t.hidden = true, 3000); }
+const time = s => new Date(s * 1000).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'});
+const day = s => new Date(s * 1000).toLocaleDateString([], {weekday: 'short', month: 'short', day: 'numeric'});
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+const size = b => b > 1e9 ? (b / 1e9).toFixed(1) + ' GB' : (b / 1e6).toFixed(0) + ' MB';
+
+document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('nav button').forEach(x => x.setAttribute('aria-selected', x === b));
+  ['guide', 'recordings', 'sources'].forEach(id => $('#' + id).hidden = id !== b.dataset.tab);
+  load();
+});
+
+async function loadStatus() {
+  const s = await api('/api/status');
+  $('#summary').textContent = `${s.channels} channels · ${s.recordingNow} recording now · ` +
+    (s.diskFreeBytes >= 0 ? size(s.diskFreeBytes) + ' free · ' : '') + 'v' + s.version;
+  return s;
+}
+
+async function loadGuide() {
+  const [rows, recs] = await Promise.all([api('/api/guide?hours=8'), api('/api/recordings')]);
+  scheduled = new Set(recs.filter(r => r.status === 'scheduled' || r.status === 'recording').map(r => r.channelId + '@' + r.start));
+  $('#guidelist').innerHTML = rows.map(r => `
+    <div class="row"><div class="ch"><b>${esc(r.channel.number)} ${esc(r.channel.name)}</b><span>${esc(r.channel.sourceName)}</span></div>
+    <div class="airings">${r.airings.length ? r.airings.map(a => `
+      <button class="air ${scheduled.has(r.channel.id + '@' + a.start) ? 'sched' : ''}" data-ch="${esc(r.channel.id)}" data-start="${a.start}" title="${esc(a.synopsis)}">
+        <div class="t">${time(a.start)}–${time(a.end)}${a.first ? ' · New' : ''}</div>
+        <div class="n">${esc(a.title)}</div><div class="t">${esc([a.episode, a.episodeTitle].filter(Boolean).join(' · '))}</div>
+      </button>`).join('') : '<span class="muted">No guide for this channel</span>'}</div></div>`).join('') || '<p class="muted">No channels yet. Add a source.</p>';
+  document.querySelectorAll('.air').forEach(b => b.onclick = async () => {
+    try {
+      const r = await api('/api/recordings', {method: 'POST', body: {channelId: b.dataset.ch, start: +b.dataset.start}});
+      b.classList.add('sched'); toast((r.status === 'recording' ? 'Recording ' : 'Will record ') + r.title);
+    } catch (e) { toast(e.message); }
+  });
+}
+
+async function loadRecordings() {
+  const recs = await api('/api/recordings');
+  const group = (title, list) => list.length ? `<h2>${title}</h2>` + list.map(r => `
+    <div class="card"><span class="pill ${r.status}">${r.status === 'done' ? 'Recorded' : r.status[0].toUpperCase() + r.status.slice(1)}</span>
+      <div class="main"><b>${esc(r.title)}</b> ${esc([r.episode, r.episodeTitle].filter(Boolean).join(' · '))}
+        <div class="sub">${day(r.start)} ${time(r.start)}–${time(r.end)} · ${esc(r.channelNumber)} ${esc(r.channelName)}${r.bytes ? ' · ' + size(r.bytes) : ''}${r.gaps ? ' · ' + r.gaps + ' gap(s)' : ''}</div>
+        ${r.error ? `<div class="err">${esc(r.error)}</div>` : ''}</div>
+      ${r.status === 'recording' ? `<button class="act" data-stop="${r.id}">Stop</button>` : ''}
+      ${r.status === 'scheduled' ? `<button class="act" data-del="${r.id}">Cancel</button>` : ''}
+      ${r.status === 'done' || r.status === 'failed' ? `<button class="act" data-del="${r.id}" data-file="1">Delete</button>` : ''}
+    </div>`).join('') : '';
+  const by = s => recs.filter(r => r.status === s);
+  $('#recordings').innerHTML = (group('Recording now', by('recording')) + group('Scheduled', by('scheduled')) +
+    group('Recorded', by('done').reverse()) + group('Didn\'t record', by('failed').reverse())) || '<p class="muted">Nothing recorded or scheduled yet. Pick a show in the Guide.</p>';
+  document.querySelectorAll('[data-stop]').forEach(b => b.onclick = async () => { await api('/api/recordings/' + b.dataset.stop, {method: 'DELETE'}); toast('Stopping'); setTimeout(load, 800); });
+  document.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
+    if (b.dataset.file && b.textContent !== 'Delete for good?') { b.textContent = 'Delete for good?'; return; }
+    await api('/api/recordings/' + b.dataset.del + (b.dataset.file ? '?deleteFile=1' : ''), {method: 'DELETE'}); load();
+  });
+}
+
+async function loadSources() {
+  const s = await loadStatus();
+  $('#srclist').innerHTML = (s.sources || []).map(x => `
+    <div class="card"><span class="pill ${x.error && !x.channels ? 'failed' : 'done'}">${x.kind === 'hdhomerun' ? 'Tuner' : 'IPTV'}</span>
+      <div class="main"><b>${esc(x.name)}</b><div class="sub">${esc(x.url)} · ${x.channels} channels · ${x.airings} guide entries${x.tunerCount ? ' · ' + x.inUse + ' of ' + x.tunerCount + ' tuners in use' : ''}</div>
+      ${x.error ? `<div class="err">${esc(x.error)}</div>` : ''}</div>
+      <button class="act" data-rm="${x.id}">Remove</button></div>`).join('') || '<p class="muted">No sources yet.</p>';
+  document.querySelectorAll('[data-rm]').forEach(b => b.onclick = async () => {
+    if (b.textContent !== 'Remove for good?') { b.textContent = 'Remove for good?'; return; }
+    await api('/api/sources/' + b.dataset.rm, {method: 'DELETE'}); toast('Removed'); setTimeout(load, 1500);
+  });
+  const k = key ? '?key=' + encodeURIComponent(key) : '';
+  $('#m3ulink').textContent = location.origin + '/channels.m3u' + k;
+  $('#xmllink').textContent = location.origin + '/xmltv.xml' + k;
+}
+
+$('#addm3u').onsubmit = async e => {
+  e.preventDefault();
+  try {
+    await api('/api/sources', {method: 'POST', body: {kind: 'm3u', name: $('#m3uname').value, url: $('#m3uurl').value, guide: $('#m3uguide').value, tuners: +$('#m3utuners').value}});
+    toast('Added. Loading its channels…'); e.target.reset(); setTimeout(load, 3000);
+  } catch (err) { toast(err.message); }
+};
+$('#addhdhr').onsubmit = async e => {
+  e.preventDefault();
+  try { await api('/api/sources', {method: 'POST', body: {kind: 'hdhomerun', url: $('#hdhrurl').value}}); toast('Added'); e.target.reset(); setTimeout(load, 3000); }
+  catch (err) { toast(err.message); }
+};
+$('#keyform').onsubmit = e => { e.preventDefault(); key = $('#key').value.trim(); try { localStorage.setItem('dvrKey', key); } catch (x) {} $('#keybox').hidden = true; load(); };
+
+async function load() {
+  try {
+    await loadStatus();
+    if (!$('#guide').hidden) await loadGuide();
+    if (!$('#recordings').hidden) await loadRecordings();
+    if (!$('#sources').hidden) await loadSources();
+  } catch (e) { $('#summary').textContent = e.message; }
+}
+load();
+setInterval(() => { if ($('#recordings').hidden === false) load(); else loadStatus().catch(() => {}); }, 10000);
+</script>
+</body>
+</html>
