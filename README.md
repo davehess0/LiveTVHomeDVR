@@ -40,13 +40,6 @@ services:
     restart: unless-stopped
 ```
 
-**While the repository is private,** the image is private too, so the NAS has to sign in before it can download it:
-
-1. On GitHub, create a token: **Settings → Developer settings → Personal access tokens → Tokens (classic)**, with only the **read:packages** permission.
-2. Sign in with it:
-   - **Synology:** Container Manager → **Registry** → **Settings** → **Add**. Name `GitHub`, URL `https://ghcr.io`, then your GitHub user name and the token.
-   - **Any other NAS, over SSH:** `docker login ghcr.io -u <github user>`, and paste the token as the password.
-
 `network_mode: host` matters: HDHomeRun tuners are found with a network broadcast that a container on Docker's private network can't send. Without it, add the tuner by its address under **Sources**.
 
 ## Use it from Live TV Home today
