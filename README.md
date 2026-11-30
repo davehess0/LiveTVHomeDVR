@@ -1,30 +1,46 @@
 # Live TV Home DVR
 
-A small DVR server for HDHomeRun tuners and IPTV playlists, built to run in Docker on a NAS. It records shows, keeps a library, and serves live TV and recordings to [Live TV Home](https://github.com/davehess0/LiveTVLauncher), or to any player that takes an M3U playlist with an XMLTV guide.
+A small DVR server for HDHomeRun tuners and IPTV playlists, built to run in Docker on a NAS. It records shows, keeps a library, and serves live TV and recordings to [Live TV Home](https://github.com/davehess0/LiveTVLauncher), the Android TV launcher it was made for, or to any player that takes an M3U playlist with an XMLTV guide.
 
-It's one Go program with no outside libraries. It uses about 20–50 MB of memory and runs on Intel/AMD, 64-bit ARM and 32-bit ARM.
+It's one Go program with no outside libraries. It uses about 20–50 MB of memory, and the image runs on Intel/AMD, 64-bit ARM and 32-bit ARM. That covers most NAS boxes and the Raspberry Pi.
 
-## What works now (version 0.1)
+> **Early version (0.1).** Recording, live TV and the guide work and have been tested against a real HDHomeRun. It hasn't been run on many NAS models yet. If something doesn't work on yours, please [open an issue](https://github.com/davehess0/LiveTVHomeDVR/issues) with the container's log.
 
-- **Sources:** HDHomeRun tuners, found automatically or added by address, with their free 24-hour guide. Also IPTV playlists (M3U, including Xtream `get.php` links) with XMLTV guides, plain or `.gz`. Channel numbering and guide matching follow the same rules as the launcher.
-- **Recording:** pick a show in the web page's guide, or post to the API. The recording starts 1 minute early and runs 3 minutes late. If the stream drops, it picks up again and counts the gap. Files are saved as `Show/Show - S02E05 - Episode (2026-11-30 2000).ts`, the way Plex and Jellyfin expect.
-- **Tuners are shared:** the server hands out each source's tuners. Recordings come first: if one needs a tuner and they're all busy, the newest live viewer gives its tuner up.
-- **Live TV:** `/live/<channel>` streams a channel through the server.
-- **Playlist and guide for other players:** `/channels.m3u` and `/xmltv.xml`. Live TV Home can use them today: Settings → IPTV → Add IPTV source.
-- **Recordings:** played over HTTP with seeking, with a saved resume position. They can be played while they're still recording.
-- **A web page** at `http://<server>:8866` with the guide (click a show to record it), recordings and sources.
+## What it does
 
-Coming next: a DVR source in Live TV Home (a Record button in the Full Guide, a Recordings row, resume), series recordings, sharing one tuner between viewers of the same channel, and commercial skip.
+- **Sources:** HDHomeRun tuners, found automatically or added by address, with HDHomeRun's free 24-hour guide. Also IPTV playlists (M3U, including Xtream `get.php` links) with XMLTV guides, plain or `.gz`.
+- **Recording:** pick a show in the guide on the web page, or use the API. Recordings start 1 minute early and run 3 minutes late. If the stream drops, the recording picks up again and notes the gap.
+- **File names Plex and Jellyfin understand:** `Show/Show - S02E05 - Episode (2026-11-30 2000).ts`, so your recordings folder can also be a library in either.
+- **Shared tuners:** every stream goes through the server, so recordings and TVs never fight over tuners. Recordings come first: when one needs a tuner and they're all busy, the most recent live viewer gives one up.
+- **Live TV:** watch any channel through the server.
+- **Works with IPTV players:** `/channels.m3u` and `/xmltv.xml` give any IPTV player (TiviMate, Kodi's IPTV Simple Client, Live TV Home) the server's channels with the guide.
+- **Recordings play with seeking** and remember where you stopped, even while they're still recording.
+- **A web page** on port 8866: the guide (click a show to record it), recordings and sources.
 
-## Install on a Synology NAS (DS224+ and similar)
+**Coming next:**
+- A DVR source in Live TV Home: a Record button in the Full Guide, a Recordings row, resume.
+- Series recordings.
+- One tuner shared by everyone watching the same channel.
+- Commercial skip.
 
-1. In **Package Center**, install **Container Manager**.
-2. In **File Station**, create a shared folder `recordings`, and a folder `docker/livetvhomedvr`.
-3. Open **Container Manager → Project → Create**:
-   - **Name:** `livetvhomedvr`
-   - **Path:** `docker/livetvhomedvr`
-   - **Source:** *Create docker-compose.yml*, and paste the file below. Change `TZ` to your time zone.
-4. Click **Next**, then **Done**. Then open `http://<your NAS>:8866`.
+## Quick start (any machine with Docker)
+
+```sh
+docker run -d --name livetvhomedvr --network host --restart unless-stopped \
+  -e TZ=America/Chicago \
+  -v "$PWD/config:/config" -v "$PWD/recordings:/recordings" \
+  ghcr.io/davehess0/livetvhomedvr:latest
+```
+
+Then open `http://<that machine>:8866`. Your HDHomeRun should appear under **Sources** within a few seconds. Add IPTV playlists there too.
+
+Or with Docker Compose, using [`docker-compose.yml`](docker-compose.yml) from this repo: `docker compose up -d`.
+
+`--network host` matters. HDHomeRun tuners are found with a network broadcast that a container on Docker's private network can't send. Without it, add the tuner by its address under **Sources**.
+
+## Install on a NAS
+
+All of these use the same compose file. Change `TZ` to [your time zone](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones), and point `/recordings` at the folder you want recordings in.
 
 ```yaml
 services:
@@ -40,26 +56,61 @@ services:
     restart: unless-stopped
 ```
 
-`network_mode: host` matters: HDHomeRun tuners are found with a network broadcast that a container on Docker's private network can't send. Without it, add the tuner by its address under **Sources**.
+### Synology (DS224+ and other Plus models)
 
-## Use it from Live TV Home today
+1. In **Package Center**, install **Container Manager**.
+2. In **File Station**, create a shared folder `recordings`, and a folder `docker/livetvhomedvr`.
+3. Open **Container Manager → Project → Create**:
+   - **Name:** `livetvhomedvr`
+   - **Path:** `docker/livetvhomedvr`
+   - **Source:** *Create docker-compose.yml*, and paste the file above.
+4. Click **Next**, then **Done**, and open `http://<your NAS>:8866`.
 
-Settings → IPTV → **Add IPTV source**, with the playlist `http://<your NAS>:8866/channels.m3u`. The guide comes with it. This plays live TV through the server.
+### UGREEN (NASync, UGOS Pro)
 
-Until the launcher has its own DVR source, the server's channels sit next to any tuner the launcher already reads directly. Recording and the Recordings row arrive with that DVR source.
+1. Create a `recordings` shared folder and a `docker/livetvhomedvr` folder.
+2. In the **Docker** app, create a new **Project** in `docker/livetvhomedvr` and paste the compose file above. Set the recordings path to your share, such as `/volume1/recordings`.
+3. Deploy it, then open `http://<your NAS>:8866`.
+
+### Unraid, QNAP, Raspberry Pi and others
+
+Use the compose file above, or the `docker run` command in [Quick start](#quick-start-any-machine-with-docker). Keep host networking, and map `/config` and `/recordings` to folders on your storage.
+
+**Disk space:** HD channels from an antenna use about 6–8 GB per hour of recording.
+
+## Use it with Live TV Home
+
+Until the launcher has its own DVR source, add the server as an IPTV source: on the TV, **Settings → IPTV → Add IPTV source**, with the playlist `http://<your NAS>:8866/channels.m3u`. The guide comes with it, and live TV then plays through the server.
+
+The server's channels show up next to any tuner the launcher already reads directly. The coming DVR source will replace both, and add recording and the Recordings row.
+
+## Updating
+
+- **Synology:** in Container Manager → **Image**, select `livetvhomedvr` and choose **Update** when it's offered. Or stop the project and choose **Action → Build**, which downloads the newest image.
+- **UGREEN:** redeploy the project so it downloads the newest image.
+- **Command line:** `docker compose pull && docker compose up -d`.
+
+Settings and the recordings list are kept in `/config`, so they survive updates.
 
 ## Settings
 
 | Variable | Default | What it does |
 |---|---|---|
-| `TZ` | UTC | Your time zone, for recording names |
+| `TZ` | UTC | Your time zone, used for recording names |
 | `DVR_API_KEY` | none | Require this key on every request (`X-Api-Key` header or `?key=`). Set it if the server can be reached from outside your home. |
 | `DVR_LISTEN` | `:8866` | Address and port to serve on |
-| `DVR_CONFIG` | `/config` | Settings, the recordings list |
+| `DVR_CONFIG` | `/config` | Settings and the recordings list |
 | `DVR_RECORDINGS` | `/recordings` | Where recordings are saved |
 | `DVR_DNS` | (system) | `host:53`, a DNS server to use on systems without `/etc/resolv.conf` |
 
-`/config/settings.json` also holds `padBeforeSec` and `padAfterSec` (60 and 180), how long recordings run before and after the show.
+`/config/settings.json` also holds `padBeforeSec` and `padAfterSec` (60 and 180): how long recordings run before and after the show.
+
+## Troubleshooting
+
+- **No HDHomeRun under Sources:** the container probably isn't on the host network. Turn on host networking, or add the tuner by its address (shown in the HDHomeRun app, or on your router).
+- **A recording says "the tuner says it's busy":** another device is using the HDHomeRun directly, like a TV app or Live TV Home with the tuner set up on its own. Streams that go through the server are shared fairly; direct ones aren't.
+- **Guide is empty for an antenna channel:** HDHomeRun's free guide doesn't list every subchannel. An XMLTV guide covers more.
+- **Anything else:** the container's log (Container Manager → Container → Log, or `docker logs livetvhomedvr`) says what went wrong.
 
 ## API
 
@@ -86,4 +137,8 @@ go test ./...
 docker build -t livetvhomedvr .
 ```
 
-Pushing a tag like `v0.1.0` builds and publishes the image for all three processor types (`.github/workflows/docker-image.yml`).
+Pushing a tag like `v0.1.0` builds and publishes the image for all three processor types ([`.github/workflows/docker-image.yml`](.github/workflows/docker-image.yml)).
+
+## License
+
+[MIT](LICENSE)
