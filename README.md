@@ -59,7 +59,7 @@ services:
 ### Synology (DS224+ and other Plus models)
 
 1. In **Package Center**, install **Container Manager**.
-2. In **File Station**, create a shared folder `recordings`, and a folder `docker/livetvhomedvr`.
+2. In **File Station**, create a shared folder `recordings`, a folder `docker/livetvhomedvr`, and a folder `config` inside that one (`docker/livetvhomedvr/config`). Container Manager doesn't create missing folders: the container won't start without them.
 3. Open **Container Manager → Project → Create**:
    - **Name:** `livetvhomedvr`
    - **Path:** `docker/livetvhomedvr`
@@ -68,7 +68,7 @@ services:
 
 ### UGREEN (NASync, UGOS Pro)
 
-1. Create a `recordings` shared folder and a `docker/livetvhomedvr` folder.
+1. Create a `recordings` shared folder, a `docker/livetvhomedvr` folder, and a `config` folder inside it. Create them before starting: NAS Docker apps often don't create missing folders.
 2. In the **Docker** app, create a new **Project** in `docker/livetvhomedvr` and paste the compose file above. Set the recordings path to your share, such as `/volume1/recordings`.
 3. Deploy it, then open `http://<your NAS>:8866`.
 
@@ -107,6 +107,7 @@ Settings and the recordings list are kept in `/config`, so they survive updates.
 
 ## Troubleshooting
 
+- **"Bind mount failed: … does not exist":** create the folder it names (usually `config` inside the project folder, or the recordings share), then start the project again.
 - **No HDHomeRun under Sources:** the container probably isn't on the host network. Turn on host networking, or add the tuner by its address (shown in the HDHomeRun app, or on your router).
 - **A recording says "the tuner says it's busy":** another device is using the HDHomeRun directly, like a TV app or Live TV Home with the tuner set up on its own. Streams that go through the server are shared fairly; direct ones aren't.
 - **Guide is empty for an antenna channel:** HDHomeRun's free guide doesn't list every subchannel. An XMLTV guide covers more.
