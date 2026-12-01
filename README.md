@@ -4,11 +4,11 @@ A small DVR server for HDHomeRun tuners and IPTV playlists, built to run in Dock
 
 It's one Go program with no outside libraries. It uses about 20–50 MB of memory, and the image runs on Intel/AMD, 64-bit ARM and 32-bit ARM. That covers most NAS boxes and the Raspberry Pi.
 
-> **Early version (0.2.1).** Recording, live TV and the guide work and have been tested against a real HDHomeRun. It hasn't been run on many NAS models yet. If something doesn't work on yours, please [open an issue](https://github.com/davehess0/LiveTVHomeDVR/issues) with the container's log.
+> **Early version (0.3).** Recording, live TV and the guide work and have been tested against a real HDHomeRun. It hasn't been run on many NAS models yet. If something doesn't work on yours, please [open an issue](https://github.com/davehess0/LiveTVHomeDVR/issues) with the container's log.
 
 ## What it does
 
-- **Sources:** HDHomeRun tuners, found automatically or added by address, with HDHomeRun's free 24-hour guide. Also IPTV playlists (M3U, including Xtream `get.php` links) with XMLTV guides, plain or `.gz`.
+- **Sources:** HDHomeRun tuners, found automatically or added by address, with HDHomeRun's free 24-hour guide. Also IPTV playlists (M3U, including Xtream `get.php` links) with XMLTV guides, plain or `.gz`. For an IPTV source, **Sources → Categories** picks which of the playlist's categories (groups) become channels, with search, All / None and a channel count. Categories the provider adds later are included until you leave them out.
 - **Recording:** click a show in the guide and choose:
   - **Record this episode:** just that airing.
   - **Record new episodes:** every first airing of the show from now on.
@@ -130,6 +130,8 @@ Recording start and end padding is set on the web page (**Sources → Recording 
 | `DELETE /api/recordings/<id>` | Cancel, stop (what was recorded is kept), or remove. `?deleteFile=1` also deletes the file. |
 | `GET /api/recordings/<id>/stream` | The recording, with seeking |
 | `PUT /api/recordings/<id>/progress` `{"position", "watched"}` | Save where playback stopped |
+| `GET /api/sources/<id>/categories` | An IPTV source's categories, with channel counts and which are left out |
+| `PUT /api/sources/<id>/categories` `{"hidden": [...]}` | Which categories to leave out (channels reload) |
 | `GET /api/rules` | Series |
 | `POST /api/rules` `{"channelId", "start", "mode", "anyChannel"}` | Record the series of the show on at that time. `mode`: `new` (new episodes) or `all` (every episode not recorded yet). |
 | `DELETE /api/rules/<id>` | Remove a series and the recordings it scheduled that haven't started |

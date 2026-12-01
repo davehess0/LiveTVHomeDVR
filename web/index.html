@@ -85,6 +85,14 @@ nav.tabs button[aria-selected="true"] { background: rgba(255,255,255,.16); color
 #menu .opt:hover { background: rgba(255,255,255,.12); }
 #menu .opt b { display: block; }
 #menu .opt span { font-size: 13px; color: var(--dim); }
+#cats { position: fixed; z-index: 25; inset: 0; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(5,7,12,.55); }
+#cats .box { width: 560px; max-width: 100%; max-height: calc(100vh - 32px); border-radius: 26px; padding: 20px; display: flex; flex-direction: column; gap: 12px;
+  background: rgba(30,34,46,.9); -webkit-backdrop-filter: blur(30px) saturate(150%); backdrop-filter: blur(30px) saturate(150%); border: 1px solid rgba(255,255,255,.16); box-shadow: 0 24px 60px rgba(0,0,0,.5); }
+#catlist { overflow-y: auto; min-height: 120px; display: flex; flex-direction: column; gap: 2px; padding-right: 4px; }
+#catlist label { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 12px; cursor: pointer; }
+#catlist label:hover { background: rgba(255,255,255,.06); }
+#catlist label span:first-of-type { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#catlist input { width: 18px; height: 18px; accent-color: #8ea3cf; }
 #menu label { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--dim); padding: 2px 4px; }
 .log { font-size: 14px; line-height: 1.9; color: #c9cfda; overflow-x: auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .log .when { display: inline-block; width: 78px; }
@@ -93,7 +101,7 @@ nav.tabs button[aria-selected="true"] { background: rgba(255,255,255,.16); color
 form { display: grid; gap: 10px; }
 label.f { display: grid; gap: 4px; font-size: 13px; color: var(--dim); }
 input:not([type=checkbox]) { font: inherit; color: var(--fg); padding: 9px 12px; border-radius: 12px; border: 1px solid var(--edge); background: rgba(0,0,0,.25); }
-code { font-size: 13px; word-break: break-all; color: #d6dcea; }
+code { font-family: inherit; font-size: 13px; word-break: break-all; color: #d6dcea; }
 .err { color: var(--rec-fg); font-size: 13px; }
 #toast { position: fixed; left: 50%; bottom: max(20px, env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 30; border-radius: 999px; padding: 10px 18px; background: rgba(30,34,46,.9); border: 1px solid var(--edge); }
 [hidden] { display: none !important; }
@@ -217,6 +225,22 @@ code { font-size: 13px; word-break: break-all; color: #d6dcea; }
   <button class="opt" data-act="all"><b>Record every episode I don't have</b><span>Any airing of an episode not recorded yet, reruns included</span></button>
   <label><input type="checkbox" id="anych" checked> <span>Series: on any channel, not just <span id="mch"></span></span></label>
   <button class="opt" data-act="cancel" hidden><b>Cancel this recording</b><span>A series won't schedule this airing again</span></button>
+</div>
+<div id="cats" role="dialog" aria-modal="true" aria-labelledby="cattitle" hidden>
+  <div class="box">
+    <div><h2 id="cattitle">Categories</h2><div class="dim" style="font-size: 13px">Choose which of this playlist's categories become channels. New categories the provider adds are included until you leave them out.</div></div>
+    <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center">
+      <input id="catsearch" placeholder="Search categories" aria-label="Search categories" style="flex: 1 1 200px; min-width: 0">
+      <button class="btn" id="catall" type="button">All</button>
+      <button class="btn" id="catnone" type="button">None</button>
+    </div>
+    <div id="catlist"></div>
+    <div id="catsum" class="dim" style="font-size: 13px"></div>
+    <div style="display: flex; gap: 10px; justify-content: flex-end">
+      <button class="btn" id="catcancel" type="button">Cancel</button>
+      <button class="btn" id="catsave" type="button" style="background: rgba(255,255,255,.16)">Save</button>
+    </div>
+  </div>
 </div>
 <div id="toast" hidden></div>
 
@@ -421,7 +445,9 @@ function drawSources() {
     <span class="badge ${x.error && !x.channels ? 'rec' : 'idle'}">${x.kind === 'hdhomerun' ? 'TUNER' : 'IPTV'}</span>
     <div style="flex: 1 1 260px; min-width: 0"><b>${esc(x.name)}</b><div class="mono dim" style="font-size: 12px; word-break: break-all">${esc(x.url)} · ${x.channels} channels · ${x.airings} listings${x.tunerCount ? ' · ' + x.inUse + ' of ' + x.tunerCount + ' tuners in use' : ''}</div>
       ${x.error ? `<div class="err">${esc(x.error)}</div>` : ''}</div>
+    ${x.kind === 'm3u' ? `<button class="btn" data-cats="${x.id}" data-name="${esc(x.name)}">Categories</button>` : ''}
     <button class="btn" data-rm="${x.id}">Remove</button></div>`).join('') || '<span class="dim">No sources yet.</span>';
+  document.querySelectorAll('[data-cats]').forEach(b => b.onclick = () => openCats(b.dataset.cats, b.dataset.name));
   document.querySelectorAll('[data-rm]').forEach(b => b.onclick = async () => {
     if (b.textContent !== 'Remove for good?') { b.textContent = 'Remove for good?'; return; }
     await api('/api/sources/' + b.dataset.rm, {method: 'DELETE'}); toast('Removed'); setTimeout(refresh, 1500);
@@ -430,6 +456,51 @@ function drawSources() {
   $('#m3ulink').textContent = location.origin + '/channels.m3u' + k;
   $('#xmllink').textContent = location.origin + '/xmltv.xml' + k;
 }
+
+// ---- IPTV categories ----
+let cats = null;
+async function openCats(id, name) {
+  try {
+    const x = await api('/api/sources/' + id + '/categories');
+    if (!x.categories.length) { toast('No categories yet: the playlist has not loaded'); return; }
+    cats = {id, list: x.categories.map(c => ({...c, on: !c.hidden})), max: x.maxChannels};
+    $('#cattitle').textContent = 'Categories · ' + name;
+    $('#catsearch').value = '';
+    $('#cats').hidden = false;
+    drawCats();
+    $('#catlist input')?.focus({preventScroll: true}); // not the search box: it would pop up a phone's keyboard
+  } catch (e) { toast(e.message); }
+}
+function drawCats() {
+  const q = $('#catsearch').value.trim().toLowerCase();
+  $('#catlist').innerHTML = cats.list.map((c, i) => (!q || (c.name || 'no category').toLowerCase().includes(q)) ?
+    `<label><input type="checkbox" data-i="${i}" ${c.on ? 'checked' : ''}><span>${c.name ? esc(c.name) : '<span class="dim">No category</span>'}</span><span class="dim mono">${c.channels}</span></label>` : '').join('')
+    || '<span class="dim" style="padding: 8px 10px">No categories match.</span>';
+  document.querySelectorAll('#catlist input').forEach(b => b.onchange = () => { cats.list[+b.dataset.i].on = b.checked; sumCats(); });
+  sumCats();
+}
+function sumCats() {
+  const on = cats.list.filter(c => c.on), n = on.reduce((t, c) => t + c.channels, 0);
+  $('#catsum').innerHTML = `${on.length} of ${cats.list.length} categories · ${n.toLocaleString()} channels` +
+    (n > cats.max ? ` · <span class="err">only the first ${cats.max.toLocaleString()} are used</span>` : '');
+}
+function setVisible(on) {
+  const q = $('#catsearch').value.trim().toLowerCase();
+  cats.list.forEach(c => { if (!q || (c.name || 'no category').toLowerCase().includes(q)) c.on = on; });
+  drawCats();
+}
+$('#catsearch').oninput = drawCats;
+$('#catall').onclick = () => setVisible(true);
+$('#catnone').onclick = () => setVisible(false);
+$('#catcancel').onclick = () => { $('#cats').hidden = true; cats = null; };
+$('#cats').addEventListener('keydown', e => { if (e.key === 'Escape') $('#catcancel').click(); });
+$('#catsave').onclick = async () => {
+  try {
+    await api('/api/sources/' + cats.id + '/categories', {method: 'PUT', body: {hidden: cats.list.filter(c => !c.on).map(c => c.name)}});
+    $('#cats').hidden = true; cats = null;
+    toast('Saved. Reloading channels…'); setTimeout(refresh, 4000);
+  } catch (e) { toast(e.message); }
+};
 
 $('#addm3u').onsubmit = async e => {
   e.preventDefault();
@@ -468,7 +539,7 @@ async function refresh() {
   } catch (e) { $('#clock').textContent = e.message; }
 }
 refresh();
-setInterval(() => { if ($('#menu').hidden) refresh(); }, 5000);
+setInterval(() => { if ($('#menu').hidden && $('#cats').hidden) refresh(); }, 5000);
 </script>
 </body>
 </html>

@@ -134,3 +134,20 @@ func TestXtreamGuide(t *testing.T) {
 		t.Error("only get.php links have an Xtream guide")
 	}
 }
+
+func TestCategories(t *testing.T) {
+	entries, _, err := parseM3U(strings.NewReader(samplePlaylist))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := categories(entries, map[string]bool{"Hidden": true})
+	want := []Category{{"Entertainment", 1, false}, {"News, Weather", 1, false}, {"Hidden", 1, true}}
+	if len(got) != len(want) {
+		t.Fatalf("categories = %+v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("category %d = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+}

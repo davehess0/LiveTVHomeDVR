@@ -178,22 +178,46 @@ func xtreamGuide(playlist string) string {
 	return u.String()
 }
 
-// loadM3U reads an IPTV source: its channels (numbered so they don't clash with those in taken)
-// and its guide.
-func loadM3U(ctx context.Context, s Source, taken map[string]bool) ([]*Channel, map[string][]Airing, error) {
+// Category is one of a playlist's groups (group-title) and how many channels it has.
+type Category struct {
+	Name     string `json:"name"` // "" = channels with no group
+	Channels int    `json:"channels"`
+	Hidden   bool   `json:"hidden"`
+}
+
+// categories lists a playlist's groups in the order they first appear, with their channel counts.
+func categories(entries []m3uEntry, hidden map[string]bool) []Category {
+	idx := map[string]int{}
+	var out []Category
+	for _, e := range entries {
+		i, ok := idx[e.group]
+		if !ok {
+			i = len(out)
+			idx[e.group] = i
+			out = append(out, Category{Name: e.group, Hidden: hidden[e.group]})
+		}
+		out[i].Channels++
+	}
+	return out
+}
+
+// loadM3U reads an IPTV source: its channels (numbered so they don't clash with those in taken),
+// its guide, and its categories (all of them, including the ones left out).
+func loadM3U(ctx context.Context, s Source, taken map[string]bool) ([]*Channel, map[string][]Airing, []Category, error) {
 	body, err := fetch(ctx, s.URL)
 	if err != nil {
-		return nil, nil, fmt.Errorf("playlist: %w", err)
+		return nil, nil, nil, fmt.Errorf("playlist: %w", err)
 	}
 	entries, header, err := parseM3U(body)
 	body.Close()
 	if err != nil {
-		return nil, nil, fmt.Errorf("playlist: %w", err)
+		return nil, nil, nil, fmt.Errorf("playlist: %w", err)
 	}
 	hidden := map[string]bool{}
 	for _, g := range s.Hidden {
 		hidden[g] = true
 	}
+	cats := categories(entries, hidden)
 	mine := map[string]bool{} // numbers used by this source so far (taken is filled in by the caller)
 	free := func(n string) bool { return !taken[n] && !mine[n] }
 	next := firstIPTVNumber
@@ -236,11 +260,11 @@ func loadM3U(ctx context.Context, s Source, taken map[string]bool) ([]*Channel, 
 
 	guideURL := firstNonEmpty(s.Guide, header, xtreamGuide(s.URL))
 	if guideURL == "" || len(out) == 0 {
-		return out, nil, nil
+		return out, nil, cats, nil
 	}
 	g, err := loadXMLTV(ctx, guideURL, out)
 	if err != nil {
-		return out, nil, fmt.Errorf("guide (%s): %w", hostOf(guideURL), err)
+		return out, nil, cats, fmt.Errorf("guide (%s): %w", hostOf(guideURL), err)
 	}
-	return out, g, nil
+	return out, g, cats, nil
 }

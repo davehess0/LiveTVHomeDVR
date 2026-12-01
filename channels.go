@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -38,6 +39,12 @@ type Airing struct {
 	First        bool     `json:"first,omitempty"` // a new episode, not a rerun
 	Categories   []string `json:"categories,omitempty"`
 }
+
+// The categories each IPTV source's playlist had on its last load (source id → categories).
+var (
+	categoriesMu       sync.Mutex
+	categoriesBySource = map[string][]Category{}
+)
 
 // SourceStatus is how a source's last load went.
 type SourceStatus struct {
@@ -99,7 +106,13 @@ func (a *App) reload(ctx context.Context) {
 		case "hdhomerun":
 			got, g, tuners, err = loadHDHomeRun(ctx, s)
 		case "m3u":
-			got, g, err = loadM3U(ctx, s, taken)
+			var cats []Category
+			got, g, cats, err = loadM3U(ctx, s, taken)
+			if cats != nil {
+				categoriesMu.Lock()
+				categoriesBySource[s.ID] = cats
+				categoriesMu.Unlock()
+			}
 			tuners = s.Tuners
 		default:
 			err = fmt.Errorf("unknown source type %q", s.Kind)

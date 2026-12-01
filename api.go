@@ -52,6 +52,8 @@ func (a *App) routes() http.Handler {
 	m.HandleFunc("GET /api/sources", a.apiSources)
 	m.HandleFunc("POST /api/sources", a.apiAddSource)
 	m.HandleFunc("DELETE /api/sources/{id}", a.apiDeleteSource)
+	m.HandleFunc("GET /api/sources/{id}/categories", a.apiCategories)
+	m.HandleFunc("PUT /api/sources/{id}/categories", a.apiSetCategories)
 	m.HandleFunc("POST /api/refresh", func(w http.ResponseWriter, r *http.Request) {
 		a.requestRefresh()
 		writeJSON(w, map[string]string{"status": "refreshing"})
@@ -387,6 +389,70 @@ func (a *App) apiAddSource(w http.ResponseWriter, r *http.Request) {
 	}
 	a.requestRefresh()
 	writeJSON(w, s)
+}
+
+// GET /api/sources/{id}/categories: an IPTV source's categories (playlist groups), with channel
+// counts and which are left out, as of its last load.
+func (a *App) apiCategories(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	a.mu.RLock()
+	var src *Source
+	for i := range a.settings.Sources {
+		if a.settings.Sources[i].ID == id {
+			src = &a.settings.Sources[i]
+		}
+	}
+	hidden := map[string]bool{}
+	if src != nil {
+		for _, g := range src.Hidden {
+			hidden[g] = true
+		}
+	}
+	a.mu.RUnlock()
+	if src == nil || src.Kind != "m3u" {
+		fail(w, 404, "no such IPTV source")
+		return
+	}
+	categoriesMu.Lock()
+	cats := append([]Category(nil), categoriesBySource[id]...)
+	categoriesMu.Unlock()
+	for i := range cats {
+		cats[i].Hidden = hidden[cats[i].Name]
+	}
+	writeJSON(w, map[string]any{"categories": cats, "maxChannels": maxIPTVChannels})
+}
+
+// PUT /api/sources/{id}/categories {"hidden": ["Sports", ...]}: which categories to leave out.
+// Categories the playlist adds later are included until they're left out here.
+func (a *App) apiSetCategories(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Hidden []string `json:"hidden"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&req); err != nil {
+		fail(w, 400, "send JSON: {\"hidden\": [category names]}")
+		return
+	}
+	id := r.PathValue("id")
+	a.mu.Lock()
+	found := false
+	for i := range a.settings.Sources {
+		if a.settings.Sources[i].ID == id && a.settings.Sources[i].Kind == "m3u" {
+			a.settings.Sources[i].Hidden = req.Hidden
+			found = true
+		}
+	}
+	a.mu.Unlock()
+	if !found {
+		fail(w, 404, "no such IPTV source")
+		return
+	}
+	if err := a.saveSettings(); err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
+	ev("GUIDE", "IPTV categories changed: %d left out · reloading channels", len(req.Hidden))
+	a.requestRefresh()
+	writeJSON(w, map[string]any{"status": "saved", "hidden": len(req.Hidden)})
 }
 
 func (a *App) apiDeleteSource(w http.ResponseWriter, r *http.Request) {
