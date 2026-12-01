@@ -371,6 +371,7 @@ func (a *App) record(ctx context.Context, r Recording) {
 		a.rules.remember(episodeKey(got.Title, got.Episode, got.EpisodeTitle))
 		defer a.cleanup() // a series that keeps only its newest episodes
 		a.queuePost(got.ID)
+		go func() { defer crashReport(); a.fetchPoster(a.ctx, got) }()
 	}
 	kind := "DONE"
 	if got.Status != "done" {

@@ -30,7 +30,12 @@ func (a *App) deleteRecording(id string) error {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return err
 		}
-		_ = os.Remove(filepath.Dir(path)) // only succeeds when the folder is empty
+		// The show's folder goes when its last recording does (its poster with it).
+		dir := filepath.Dir(path)
+		if left, _ := os.ReadDir(dir); len(left) == 1 && left[0].Name() == posterFile {
+			_ = os.Remove(filepath.Join(dir, posterFile))
+		}
+		_ = os.Remove(dir) // only succeeds when the folder is empty
 	}
 	a.recs.mu.Lock()
 	delete(a.recs.items, id)

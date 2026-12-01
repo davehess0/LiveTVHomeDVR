@@ -243,6 +243,10 @@ Settings and the recordings list are kept in `/config`, so they survive updates.
 
 Recording start and end padding is set on the web page (**Sources → Recording times**) and kept in `/config/settings.json`. Series are kept in `/config/rules.json`.
 
+## Posters
+
+Guide pictures are often wide or square, so they crop badly on poster tiles. When a show is recorded, the DVR looks up a proper poster: TV series from [TVmaze](https://www.tvmaze.com), movies from Apple's iTunes search. Both are free and need no account, and only the show's title is sent. The poster is saved as `poster.jpg` in the show's folder, where Plex and Jellyfin use it too, and Live TV Home and the web page show it. If no title matches exactly, the guide's picture stays. Shows recorded before this get theirs once, a minute after the DVR starts.
+
 ## Error reports
 
 The server sends crashes, the event log's lines and its warnings to the developer's [Sentry](https://sentry.io) project, plus a sample of API request timings, so problems can be found and fixed. Before anything is sent, every web address is cut to its host (`http://provider.example.com/…`), so IPTV usernames and passwords, tokens and API keys stay on your server. Request headers and cookies aren't sent. To turn it off, set `SENTRY_DSN=off` in the compose file's `environment:` section.

@@ -69,6 +69,7 @@ func (a *App) routes() http.Handler {
 	m.HandleFunc("POST /api/recordings", a.apiRecord)
 	m.HandleFunc("DELETE /api/recordings/{id}", a.apiDeleteRecording)
 	m.HandleFunc("GET /api/recordings/{id}/stream", a.apiRecordingStream)
+	m.HandleFunc("GET /api/recordings/{id}/poster", a.apiPoster)
 	m.HandleFunc("PUT /api/recordings/{id}/progress", a.apiProgress)
 	m.HandleFunc("GET /api/rules", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, a.rules.list()) })
 	m.HandleFunc("POST /api/rules", a.apiAddRule)
@@ -233,7 +234,7 @@ func (a *App) apiGuide(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) apiRecordings(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, a.recs.all())
+	writeJSON(w, a.withPosters(r, a.recs.all()))
 }
 
 // POST /api/recordings {"channelId": "...", "start": <unix>} records the show on at that time;
