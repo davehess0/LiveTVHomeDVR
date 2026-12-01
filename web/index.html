@@ -107,6 +107,8 @@ nav.tabs button[aria-selected="true"] { background: rgba(255,255,255,.16); color
   background: rgba(16,19,26,.92); }
 #player .bar b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #pstatus { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); text-align: center; color: var(--dim); max-width: 80%; pointer-events: none; }
+.watchlink { border: 0; background: none; padding: 0; font: inherit; font-size: 12px; font-weight: 600; color: #c4d1ee; cursor: pointer; }
+.watchlink:hover { color: #fff; text-decoration: underline; }
 #menu label { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--dim); padding: 2px 4px; }
 .log { font-size: 14px; line-height: 1.9; color: #c9cfda; overflow-x: auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .log .when { display: inline-block; width: 78px; }
@@ -158,7 +160,7 @@ code { font-family: inherit; font-size: 13px; word-break: break-all; color: #d6d
     <section class="glass panel" aria-label="Guide" style="margin-top: 22px">
       <div class="gtools">
         <h2 id="gtitle">Tonight</h2>
-        <span class="dim" style="font-size: 14px">Click a show to record it</span>
+        <span class="dim" style="font-size: 14px">Click a show to watch or record it</span>
         <span style="margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap">
           <span class="seg pill" role="group" aria-label="Channels">
             <button data-f="all" aria-pressed="true">All</button>
@@ -244,10 +246,10 @@ code { font-family: inherit; font-size: 13px; word-break: break-all; color: #d6d
 <div id="menu" role="dialog" aria-label="Record" hidden>
   <div><b id="mtitle"></b><div id="msub" class="dim mono" style="font-size: 12px"></div></div>
   <button class="opt" data-act="watch"><b>Watch now</b><span id="m-watch">What's on this channel, in this browser</span></button>
-  <button class="opt" data-act="one"><b>Record this episode</b><span id="m-one">Just this airing</span></button>
+  <button class="opt" data-act="one"><b id="m-one-t">Record this episode</b><span id="m-one">Just this airing</span></button>
   <button class="opt" data-act="new"><b>Record new episodes</b><span>Every first airing of this show from now on</span></button>
   <button class="opt" data-act="all"><b>Record every episode I don't have</b><span>Any airing of an episode not recorded yet, reruns included</span></button>
-  <label><input type="checkbox" id="anych" checked> <span>Series: on any channel, not just <span id="mch"></span></span></label>
+  <label id="m-anych"><input type="checkbox" id="anych" checked> <span>Series: on any channel, not just <span id="mch"></span></span></label>
   <button class="opt" data-act="cancel" hidden><b>Cancel this recording</b><span>A series won't schedule this airing again</span></button>
 </div>
 <div id="cats" role="dialog" aria-modal="true" aria-labelledby="cattitle" hidden>
@@ -327,7 +329,7 @@ function drawStatus() {
       <div style="display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px 24px; margin-top: 14px">
         <div style="flex: 1 1 300px; min-width: 0"><h1 style="font-size: 46px; line-height: 1">${esc(r.title)}</h1>
           <p class="dim" style="margin: 10px 0 0; font-size: 16px">${esc(epline(r) || 'One-time recording')} · ${hm(r.start)} – ${hm(r.end)}</p></div>
-        <div style="display: flex; gap: 10px"><button class="btn stop" data-stop="${r.id}">Stop</button></div>
+        <div style="display: flex; gap: 10px"><button class="btn" data-watchrec="${r.id}">▶ Watch</button><button class="btn stop" data-stop="${r.id}">Stop</button></div>
       </div>
       <div style="margin-top: 16px"><div class="bar"><i style="width: ${pct}%"></i></div>
         <div class="mono dim" style="display: flex; justify-content: space-between; margin-top: 8px; font-size: 13px; flex-wrap: wrap; gap: 4px 12px">
@@ -338,6 +340,10 @@ function drawStatus() {
       <h1 style="font-size: 34px; margin-top: 12px">${next ? esc(next.title) : 'Pick a show in the guide'}</h1>
       <p class="dim" style="margin: 8px 0 0">${next ? `Next recording · ${dayName(next.start)} ${hm(next.start)} on ${esc(next.channelNumber)} ${esc(next.channelName)}` : 'Click any show below to record it, or a whole series.'}</p>`;
   }
+  document.querySelectorAll('#now [data-watchrec]').forEach(b => b.onclick = () => {
+    const r = state.recs.find(x => x.id === b.dataset.watchrec);
+    openPlayer({channelId: r.channelId}, r.channelNumber + ' ' + r.channelName); // live, on the tuner it's recording with
+  });
   document.querySelectorAll('#now [data-stop]').forEach(b => b.onclick = async () => { await api('/api/recordings/' + b.dataset.stop, {method: 'DELETE'}); toast('Stopping'); setTimeout(refresh, 800); });
 
   let html = '';
@@ -380,7 +386,8 @@ function drawGuide() {
   for (const row of state.rows) {
     const c = row.channel;
     if (filter !== 'all' && kinds[c.source] !== filter) continue;
-    h += `<div class="grow"><div class="chname"><b>${esc(c.number)} ${esc(c.name)}</b><span class="dim">${esc(c.sourceName)}</span></div><div class="lane">`;
+    h += `<div class="grow"><div class="chname"><b>${esc(c.number)} ${esc(c.name)}</b><span class="dim">${esc(c.sourceName)}
+      · <button class="watchlink" data-watch="${esc(c.id)}" data-name="${esc(c.number + ' ' + c.name)}">▶ Watch</button></span></div><div class="lane">`;
     if (!row.airings.length) h += `<div class="air" style="left: 0; width: 100%; color: var(--dim)"><span class="t">No guide data</span></div>`;
     for (const a of row.airings) {
       const left = pos(a.start), width = pos(a.end) - left;
@@ -396,6 +403,7 @@ function drawGuide() {
   }
   $('#grid').innerHTML = h;
   document.querySelectorAll('.air[data-ch]').forEach(b => b.onclick = () => openMenu(b));
+  document.querySelectorAll('[data-watch]').forEach(b => b.onclick = () => openPlayer({channelId: b.dataset.watch}, b.dataset.name));
 }
 
 let menuFor = null;
@@ -407,6 +415,12 @@ function openMenu(b) {
   $('#msub').textContent = `${row.channel.number} ${row.channel.name} · ${dayName(a.start)} ${hm(a.start)}–${hm(a.end)}${epline(a) ? ' · ' + epline(a) : ''}`;
   $('#mch').textContent = row.channel.number + ' ' + row.channel.name;
   $('#m-one').textContent = a.start <= Date.now() / 1000 ? 'Starts now, from where the show is' : 'Just this airing';
+  // Movie → "Record this movie", no series; an episode → "Record this episode"; anything else
+  // (a game, the news, a special) → "Record this", with series only if the guide links it to one.
+  const kind = a.movie ? 'movie' : (a.episode || a.episodeTitle) ? 'episode' : 'other';
+  $('#m-one-t').textContent = {movie: 'Record this movie', episode: 'Record this episode', other: 'Record this'}[kind];
+  const series = kind === 'episode' || (kind === 'other' && !!a.seriesId);
+  for (const sel of ['[data-act="new"]', '[data-act="all"]', '#m-anych']) $(sel).hidden = !series;
   $('[data-act="one"]').hidden = !!r;
   $('[data-act="cancel"]').hidden = !r || r.status !== 'scheduled';
   const m = $('#menu'), rect = b.getBoundingClientRect();
@@ -527,12 +541,39 @@ async function openPlayer(body, title, rec) {
       await loadHls();
       if (!Hls.isSupported()) throw new Error("This browser can't play the stream");
       play.hls = new Hls({manifestLoadingMaxRetry: 6, manifestLoadingRetryDelay: 1000, liveSyncDurationCount: 3});
-      play.hls.on(Hls.Events.ERROR, (e, d) => { if (d.fatal) $('#pstatus').textContent = 'Playback stopped (' + d.details + '). Close and try again.'; });
+      play.hls.on(Hls.Events.ERROR, (e, d) => { if (d.fatal) whyStopped(d.details); });
       play.hls.loadSource(x.url);
       play.hls.attachMedia(v);
     }
-    v.play().catch(() => {});
+    v.onerror = () => whyStopped('the browser couldn\'t play it');
+    const p = play;
+    v.play().catch(e => {
+      if (play !== p || e.name !== 'NotAllowedError') return;
+      v.controls = true; // the browser wants a tap before it plays sound
+      $('#pstatus').textContent = 'Tap ▶ to start.';
+    });
+    watchdog(p, body.channelId ? 'Tuning' : 'Starting');
   } catch (e) { $('#pstatus').textContent = e.message; }
+}
+// While it starts: say how long it's been, and stop waiting as soon as the DVR says it failed.
+async function watchdog(p, what) {
+  const v = $('#pvideo'), t0 = Date.now();
+  while (play === p && v.readyState < 3) {
+    await new Promise(r => setTimeout(r, 2000));
+    if (play !== p || v.readyState >= 3) return;
+    let s = null;
+    try { s = await api('/api/watch/' + p.id); } catch (e) {}
+    if (play !== p) return;
+    if (s && !s.running) { whyStopped(s.error); return; }
+    if ($('#pstatus').textContent.startsWith(what)) $('#pstatus').textContent = what + '… ' + Math.round((Date.now() - t0) / 1000) + ' s';
+  }
+}
+// Playback failed: show the DVR's own reason (ffmpeg's message) rather than the browser's code.
+async function whyStopped(code) {
+  if (!play) return;
+  let why = '';
+  try { const s = await api('/api/watch/' + play.id); if (!s.running) why = s.error; } catch (e) {}
+  $('#pstatus').textContent = 'Playback stopped: ' + (why || code) + '. Close and try again.';
 }
 async function closePlayer() {
   const v = $('#pvideo');

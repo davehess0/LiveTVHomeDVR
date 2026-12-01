@@ -101,11 +101,7 @@ The web page works as an app on phones, tablets and computers: its own icon, ful
 - **iPhone and iPad:** open the page in Safari → Share → **Add to Home Screen**. This works with the plain `http://` address.
 - **Android, Windows, Mac (Chrome or Edge):** browsers only install a site as an app over **HTTPS**. Over plain `http://` you get a home-screen shortcut that opens in the browser. For the real app, give the DVR an HTTPS address with Tailscale (below). It works away from home too.
 
-**An HTTPS address with Tailscale** (after setting up Tailscale as in [Watching away from home](#watching-away-from-home)):
-
-1. In the [Tailscale admin console](https://login.tailscale.com/admin/dns), turn on **MagicDNS** and **HTTPS Certificates**.
-2. On the NAS, over SSH, run once: `sudo tailscale serve --bg 8866`. On Synology the command is `/var/packages/Tailscale/target/bin/tailscale`.
-3. Open `https://<your NAS's name>.<your tailnet>.ts.net` (the Tailscale app shows the name) on any device signed in to Tailscale, and choose **Install app** (Chrome: menu → *Add to Home screen* → *Install*).
+For the real app on Android, Windows and Mac, give the DVR an HTTPS address with Tailscale: see [step 6 of the Tailscale guide](#6-optional-an-https-address-for-the-app). Then open that address and choose **Install app** (Chrome on Android: menu → *Add to Home screen* → *Install*; Chrome or Edge on a computer: the install icon at the right of the address bar).
 
 ## Converting recordings with the NAS's graphics
 
@@ -118,15 +114,106 @@ The web page works as an app on phones, tablets and computers: its own icon, ful
 
 This works on Intel-based NAS boxes (Synology Plus models like the DS224+, UGREEN NASync, most Unraid and home servers). ARM boxes and Raspberry Pis can use *the processor* instead, which is slow: expect a recording to take longer to convert than it ran.
 
-## Watching away from home
+## Watching away from home (Tailscale)
 
-Don't open the DVR's port on your router. Use [Tailscale](https://tailscale.com) (free for personal use), which links your devices privately without exposing anything:
+Don't open the DVR's port on your router: that puts it on the internet for anyone to find. Use [Tailscale](https://tailscale.com) instead. It's free for personal use, and it links your own devices into a private network (a "tailnet") that only you can get into, wherever they are. Nothing is opened to the internet.
 
-1. Install Tailscale on the NAS (Synology: Package Center → *Tailscale*) and sign in.
-2. Install it on the phone, tablet or TV you'll watch on, with the same account.
-3. Use the NAS's Tailscale address (shown in the Tailscale app, like `100.101.102.103`) instead of its home address: the web page at `http://100.101.102.103:8866`, or in Live TV Home, Settings → DVR server → enter that address.
+Once it's set up:
+- The DVR's web page and app work on your phone anywhere, live TV and recordings included.
+- A Live TV Home TV somewhere else (a cabin, a second home) can use the DVR as if it were at home.
+- The DVR gets an HTTPS address, so the web page installs as an app on any device.
 
-Recordings converted to H.264 need roughly 3–6 Mb/s, which most connections handle. Live antenna channels are sent as broadcast (8–19 Mb/s), so watching them away from home needs a fast connection at both ends. Setting `DVR_API_KEY` adds a password on top.
+It takes about 15 minutes. You'll need: your Tailscale login, a computer for one step, and your NAS's admin login.
+
+### 1. Make a Tailscale account
+
+Go to [tailscale.com](https://tailscale.com) → **Get started**, and sign up. Signing in with Google, Microsoft or Apple is simplest. Every device you add signs in with this same account.
+
+### 2. Put Tailscale on the NAS
+
+**Synology (DSM 7, e.g. DS224+):**
+1. Open **Package Center**, search for **Tailscale**, and install it.
+2. Open **Tailscale** from the DSM main menu. It opens a Tailscale sign-in page in your browser: sign in and **Connect** the NAS.
+3. Open the [Tailscale admin console → Machines](https://login.tailscale.com/admin/machines). The NAS is listed with a **name** (like `mynas`) and an **address** starting `100.` (like `100.101.102.103`). Write both down.
+4. On the NAS's **⋯** menu there, choose **Disable key expiry**. Otherwise the NAS drops off your tailnet every few months until you sign it in again.
+
+**UGREEN (UGOS Pro) and others:** if your NAS's app center offers Tailscale, install it from there and sign in. If not, follow Tailscale's [Docker guide](https://tailscale.com/kb/1282/docker) to run it as a container next to the DVR, with host networking. Then do steps 3–4 above.
+
+### 3. Put Tailscale on the devices you'll watch on
+
+Install the **Tailscale** app, sign in with the same account, and switch it on (the toggle should read *Connected*):
+
+| Device | Where to get it |
+|---|---|
+| iPhone, iPad | App Store: *Tailscale* |
+| Android phone or tablet | Google Play: *Tailscale* |
+| Google TV, NVIDIA Shield, Android TV | Play Store on the TV: *Tailscale* |
+| Windows | [tailscale.com/download](https://tailscale.com/download): it runs in the system tray |
+| Mac | Mac App Store or [tailscale.com/download](https://tailscale.com/download) |
+
+Your TVs and computers at home don't need Tailscale to use the DVR at home. They keep using its home address.
+
+### 4. Check it works
+
+Take a phone off Wi-Fi (use mobile data) with Tailscale on, and open `http://100.101.102.103:8866` (your NAS's `100.` address). The DVR page should appear.
+
+The browser may say **"Not secure"** next to the address. That's only because the address starts with `http://`, which browsers label that way. With Tailscale the connection is still private and encrypted end to end. Step 6 gives the DVR an `https://` address that browsers show as secure.
+
+### 5. Use it
+
+- **Web page and app:** `http://<NAS's 100. address>:8866`, or the HTTPS address from step 6.
+- **Live TV Home on a TV that's away from home:** install Tailscale on that TV (step 3), then in Live TV Home: Settings → Sources → **DVR server** → *Enter an address…* → the NAS's `100.` address. *Find the DVR on the network* won't find it, because that only searches the TV's own home network. Live TV, the guide, recording, the Recordings row and commercial skip all work. If the DVR can't be reached, there's no fallback to the HDHomeRun, because the tuner itself isn't on Tailscale.
+- **IPTV apps (TiviMate, VLC, Kodi):** playlist `http://<100. address>:8866/channels.m3u`, guide `http://<100. address>:8866/xmltv.xml`.
+- **Plex or Jellyfin:** if your recordings folder is in your library, their own apps already work away from home, and they shrink the video to fit the connection.
+
+### 6. Optional: an HTTPS address, for the app
+
+This gives the DVR an address like `https://mynas.tail1234.ts.net`. It works on any device with Tailscale on, at home or away, and browsers install it as an app.
+
+1. In the admin console, open [DNS](https://login.tailscale.com/admin/dns):
+   - **MagicDNS** must be on (it is by default on new accounts).
+   - Under **HTTPS Certificates**, click **Enable HTTPS**.
+   - Note your **tailnet name** at the top of the page, like `tail1234.ts.net`.
+2. Turn on SSH on the NAS for a minute. Synology: **Control Panel → Terminal & SNMP → Enable SSH service → Apply**.
+3. From a computer at home, open a terminal (Windows: *Terminal* or *PowerShell*; Mac: *Terminal*) and connect, using your NAS's home address and DSM user:
+   ```sh
+   ssh yourDSMuser@192.168.1.20
+   ```
+4. Run this once (it asks for your DSM password):
+   ```sh
+   sudo /var/packages/Tailscale/target/bin/tailscale serve --bg 8866
+   ```
+   On a NAS where `tailscale` is on the path, `sudo tailscale serve --bg 8866` is the same. It prints the HTTPS address. The setting survives restarts.
+5. Check it with `sudo /var/packages/Tailscale/target/bin/tailscale serve status`. It should list `https://<name>.<tailnet>.ts.net` → `http://127.0.0.1:8866`.
+6. Type `exit`, and turn SSH off again if you like.
+7. On a device with Tailscale on, open `https://<NAS name>.<tailnet>.ts.net`. The first visit can take up to a minute while Tailscale gets the certificate.
+
+To undo it later: `sudo /var/packages/Tailscale/target/bin/tailscale serve reset`.
+
+### Speed
+
+- **Direct or relayed:** Tailscale normally connects your devices directly. If it can't, it relays the traffic through its own servers, which is often too slow for video. The Tailscale app shows **direct** or **relay** next to each device. From the NAS, `tailscale ping <device name>` says which.
+- **What each kind of video needs:**
+  - **Watching in the DVR's page or app:** antenna channels are converted to 720p (roughly 3–4 Mb/s). IPTV channels are sent as the provider sends them.
+  - **Live TV Home live TV:** antenna channels are sent as broadcast (8–19 Mb/s), which needs a fast upload at home and a good connection where you are.
+  - **Recordings converted to H.264:** roughly 3–6 Mb/s.
+
+### Troubleshooting
+
+- **`DNS_PROBE_FINISHED_NXDOMAIN` / "This site can't be reached" for a `.ts.net` address:** this device doesn't know Tailscale names. Check:
+  - Tailscale is installed and **Connected** on this device.
+  - It's using Tailscale's DNS. On Windows, right-click the tray icon → **Settings** → tick **Use Tailscale DNS settings**. On Android and iPhone, it's on by default.
+  - **MagicDNS** is on in the admin console's DNS page.
+  - The `100.` address works (`http://100.x.x.x:8866`). If it does, the problem is only the name.
+- **The `100.` address doesn't load either:** in the admin console, check both devices show as *Connected* and are signed in to the same account. Check the DVR is running (its page loads at home).
+- **The `https://` address loads Tailscale's error page:** step 6 isn't set up, or `serve status` doesn't list port 8866. Run step 6.4 again.
+- **"Not secure" in the address bar:** normal for `http://` addresses; see step 4.
+- **The NAS disappeared from the tailnet after a few months:** its key expired. Sign in again from the Tailscale package, and set **Disable key expiry** (step 2.4).
+- **Choppy video away from home:** see [Speed](#speed). Watch in the DVR's page (converted to 720p), or convert recordings to H.264.
+
+### Extra protection (optional)
+
+Only devices signed in to your Tailscale account can reach the DVR. To also require a password, set `DVR_API_KEY` in the compose file. The web page then asks for it once, and Live TV Home has a field for it (Settings → DVR server → API key).
 
 ## Use it with Live TV Home
 

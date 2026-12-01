@@ -86,14 +86,132 @@ func TestWatchArgs(t *testing.T) {
 			t.Errorf("live antenna command lacks %q: %s", want, live)
 		}
 	}
-	iptv := strings.Join(watchArgs(watchInput{url: "https://p/x.m3u8", live: true, h264: true, isHLS: true}, "/tmp/s", true), " ")
+	iptv := strings.Join(watchArgs(watchInput{url: "http://127.0.0.1:8866/live/m3u-1", live: true, h264: true}, "/tmp/s", true), " ")
 	if !strings.Contains(iptv, "-c:v copy") || strings.Contains(iptv, "vaapi") {
 		t.Errorf("an H.264 source should only have its sound converted: %s", iptv)
 	}
 	gpu := strings.Join(watchArgs(watchInput{url: "/r.ts", seek: 90}, "/tmp/s", true), " ")
-	for _, want := range []string{"h264_vaapi", "-ss 90.0", "event"} {
+	for _, want := range []string{"h264_vaapi", "-ss 90.0", "event", "-sei timing+recovery_point"} {
 		if !strings.Contains(gpu, want) {
 			t.Errorf("recording on Intel graphics lacks %q: %s", want, gpu)
 		}
 	}
+}
+
+// With ffmpeg: an IPTV channel that sends HLS plays in the browser, through the DVR's own live stream.
+func TestWatchHLSChannelInBrowser(t *testing.T) {
+	ff := ffmpegPath()
+	if ff == "" {
+		t.Skip("ffmpeg isn't installed")
+	}
+	hlsDir := t.TempDir()
+	if out, err := exec.Command(ff, "-hide_banner", "-nostdin", "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=30",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=30",
+		"-c:v", "libx264", "-g", "60", "-c:a", "aac", "-f", "hls", "-hls_time", "2", "-hls_list_size", "0",
+		filepath.Join(hlsDir, "index.m3u8")).CombinedOutput(); err != nil {
+		t.Fatalf("making the sample: %v\n%s", err, out)
+	}
+	provider := httptest.NewServer(http.FileServer(http.Dir(hlsDir)))
+	defer provider.Close()
+
+	a := testApp(t, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a.ctx = ctx
+	a.tuners.setLimits(map[string]int{"m3u-1": 2})
+	ch := &Channel{ID: "m3u-1-5", Number: "1005", Name: "Pluto Movies", Source: "m3u-1", HLS: true, Upstream: provider.URL + "/index.m3u8"}
+	a.channels = append(a.channels, ch)
+	a.byID[ch.ID] = ch
+	srv := httptest.NewServer(a.routes())
+	defer srv.Close()
+	a.listen = srv.Listener.Addr().String()
+
+	resp, err := http.Post(srv.URL+"/api/watch", "application/json", strings.NewReader(`{"channelId":"m3u-1-5"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var started struct{ ID, URL string }
+	json.NewDecoder(resp.Body).Decode(&started)
+	resp.Body.Close()
+	if started.URL == "" {
+		t.Fatalf("no stream address (HTTP %d)", resp.StatusCode)
+	}
+	r, err := http.Get(srv.URL + started.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	playlist, _ := io.ReadAll(r.Body)
+	r.Body.Close()
+	if r.StatusCode != 200 || !strings.Contains(string(playlist), ".ts") {
+		t.Fatalf("playlist (HTTP %d):\n%s", r.StatusCode, playlist)
+	}
+	r, err = http.Get(srv.URL + "/watch/" + started.ID + "/seg00000.ts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seg, _ := io.ReadAll(r.Body)
+	r.Body.Close()
+	segFile := filepath.Join(t.TempDir(), "seg.ts")
+	os.WriteFile(segFile, seg, 0o644)
+	info, _ := exec.Command(ff, "-hide_banner", "-i", segFile).CombinedOutput()
+	if !strings.Contains(string(info), "Video: h264") || !strings.Contains(string(info), "Audio: aac") {
+		t.Errorf("segment isn't H.264 + AAC:\n%s", info)
+	}
+}
+
+// With ffmpeg: a channel that never sends anything stops with a reason, rather than the page waiting forever.
+func TestWatchSaysWhenNothingArrives(t *testing.T) {
+	ff := ffmpegPath()
+	if ff == "" {
+		t.Skip("ffmpeg isn't installed")
+	}
+	silent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "video/mp2t")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer silent.Close()
+	defer func(d time.Duration) { startLimit = d }(startLimit)
+	startLimit = 3 * time.Second
+
+	a := testApp(t, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a.ctx = ctx
+	a.tuners.setLimits(map[string]int{"hdhr1": 1})
+	ch := &Channel{ID: "hd-2.1", Number: "2.1", Name: "CBS", Source: "hdhr1", Upstream: silent.URL}
+	a.channels = append(a.channels, ch)
+	a.byID[ch.ID] = ch
+	srv := httptest.NewServer(a.routes())
+	defer srv.Close()
+	a.listen = srv.Listener.Addr().String()
+
+	resp, err := http.Post(srv.URL+"/api/watch", "application/json", strings.NewReader(`{"channelId":"hd-2.1"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var started struct{ ID string }
+	json.NewDecoder(resp.Body).Decode(&started)
+	resp.Body.Close()
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		r, err := http.Get(srv.URL + "/api/watch/" + started.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var s struct {
+			Running bool
+			Error   string
+		}
+		json.NewDecoder(r.Body).Decode(&s)
+		r.Body.Close()
+		if !s.Running {
+			if !strings.Contains(s.Error, "nothing arrived") {
+				t.Errorf("stopped, but the reason is %q", s.Error)
+			}
+			return
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	t.Error("still waiting after 20 s")
 }

@@ -255,7 +255,7 @@ func convertH264(ctx context.Context, ff, path, mode string, progress func(int))
 		}
 		args = []string{"-hide_banner", "-nostdin", "-y", "-hwaccel", "vaapi", "-hwaccel_device", dev,
 			"-hwaccel_output_format", "vaapi", "-i", path, "-map", "0:v:0", "-map", "0:a?",
-			"-vf", "deinterlace_vaapi=auto=1", "-c:v", "h264_vaapi", "-qp", "23",
+			"-vf", "deinterlace_vaapi=auto=1", "-c:v", "h264_vaapi", "-qp", "23", "-sei", vaapiSEI,
 			"-c:a", "copy", "-f", "mpegts", "-progress", "pipe:1", out}
 	default:
 		args = []string{"-hide_banner", "-nostdin", "-y", "-i", path, "-map", "0:v:0", "-map", "0:a?",

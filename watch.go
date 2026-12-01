@@ -48,7 +48,6 @@ type watchInput struct {
 	seek    float64 // recordings: start this far in (seconds)
 	live    bool
 	h264    bool
-	isHLS   bool
 	headers string
 }
 
@@ -80,15 +79,16 @@ func (a *App) apiWatch(w http.ResponseWriter, r *http.Request) {
 		}
 		in.live = true
 		what = ch.Number + " " + ch.Name
-		if ch.HLS {
-			in.url, in.isHLS, in.h264 = ch.Upstream, true, true // IPTV over HLS: almost always H.264
-		} else {
-			// Through the DVR's own live stream, so the tuner is shared with TVs and recordings.
-			in.url = "http://" + a.loopback() + "/live/" + url.PathEscape(ch.ID)
-			if a.apiKey != "" {
-				in.headers = "X-Api-Key: " + a.apiKey + "\r\n"
-			}
-			in.h264 = !strings.HasPrefix(ch.Source, "hdhr") && !strings.HasPrefix(ch.Source, "hdhomerun") && probeH264(r.Context(), ff, ch.Upstream)
+		// Through the DVR's own live stream (HLS channels arrive joined into one continuous
+		// stream), so the tuner or IPTV connection is shared with TVs and recordings, and the
+		// provider sees the same requests as when recording.
+		in.url = "http://" + a.loopback() + "/live/" + url.PathEscape(ch.ID)
+		in.headers = "X-Watch: browser\r\n"
+		if a.apiKey != "" {
+			in.headers += "X-Api-Key: " + a.apiKey + "\r\n"
+		}
+		if !strings.HasPrefix(ch.Source, "hdhr") && !strings.HasPrefix(ch.Source, "hdhomerun") {
+			in.h264 = probeH264(r.Context(), ff, in.url, in.headers) // IPTV: usually H.264, but not always
 		}
 	case req.RecordingID != "":
 		rec, ok := a.recs.get(req.RecordingID)
@@ -98,7 +98,7 @@ func (a *App) apiWatch(w http.ResponseWriter, r *http.Request) {
 		}
 		in.url = filepath.Join(a.recDir, rec.File)
 		in.seek = req.Start
-		in.h264 = rec.Converted || probeH264(r.Context(), ff, in.url)
+		in.h264 = rec.Converted || probeH264(r.Context(), ff, in.url, "")
 		what = strings.TrimSpace(rec.Title + " " + rec.Episode)
 	default:
 		fail(w, 400, "say which channel or recording")
@@ -152,12 +152,21 @@ func (a *App) loopback() string {
 var h264Re = regexp.MustCompile(`Stream #\d+:\d+[^:]*: Video: h264`)
 
 // probeH264 reports whether a source's video is H.264 (a few seconds' look at it).
-func probeH264(ctx context.Context, ff, src string) bool {
-	c, cancel := context.WithTimeout(ctx, 12*time.Second)
+func probeH264(ctx context.Context, ff, src, headers string) bool {
+	c, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	b, _ := exec.CommandContext(c, ff, "-hide_banner", "-nostdin", "-t", "0.1", "-i", src).CombinedOutput()
+	args := []string{"-hide_banner", "-nostdin"}
+	if headers != "" {
+		args = append(args, "-headers", headers)
+	}
+	b, _ := exec.CommandContext(c, ff, append(args, "-t", "0.1", "-i", src)...).CombinedOutput()
 	return h264Re.Match(b)
 }
+
+// vaapiSEI: the extra data the Intel-graphics encoder writes into the video. Not "a53_cc" (the
+// broadcast's closed captions): those overflow its 8 KB header buffer and every frame fails
+// ("Access unit too large", error -28, which ffmpeg reports as "No space left on device").
+const vaapiSEI = "timing+recovery_point"
 
 // watchArgs builds the ffmpeg command for a session.
 func watchArgs(in watchInput, dir string, gpu bool) []string {
@@ -171,7 +180,7 @@ func watchArgs(in watchInput, dir string, gpu bool) []string {
 	if in.seek > 0 {
 		args = append(args, "-ss", strconv.FormatFloat(in.seek, 'f', 1, 64))
 	}
-	if in.live && !in.isHLS {
+	if in.live {
 		args = append(args, "-fflags", "+genpts")
 	}
 	args = append(args, "-i", in.url, "-map", "0:v:0", "-map", "0:a:0?")
@@ -180,6 +189,7 @@ func watchArgs(in watchInput, dir string, gpu bool) []string {
 		args = append(args, "-c:v", "copy")
 	case gpu:
 		args = append(args, "-vf", "deinterlace_vaapi=auto=1,scale_vaapi=w=-2:h=720", "-c:v", "h264_vaapi", "-qp", "24",
+			"-sei", vaapiSEI,
 			"-force_key_frames", "expr:gte(t,n_forced*4)")
 	default:
 		args = append(args, "-vf", "yadif=deint=interlaced,scale=-2:720", "-c:v", "libx264", "-preset", "veryfast",
@@ -197,19 +207,60 @@ func watchArgs(in watchInput, dir string, gpu bool) []string {
 
 func (s *watchSession) run(ctx context.Context, ff string, in watchInput, gpu bool) {
 	defer close(s.done)
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
 	cmd := exec.CommandContext(ctx, ff, watchArgs(in, s.dir, gpu)...)
 	var errText strings.Builder
 	cmd.Stderr = &limitedWriter{b: &errText, max: 4 << 10}
-	err := cmd.Run()
-	if err != nil && ctx.Err() == nil {
-		s.mu.Lock()
-		s.failure = strings.TrimSpace(errText.String())
-		if s.failure == "" {
-			s.failure = err.Error()
-		}
-		s.mu.Unlock()
-		ev("WARN", "browser playback stopped: %s", s.failure)
+	if err := cmd.Start(); err != nil {
+		s.fail(err.Error())
+		return
 	}
+	// Nothing playable within 45 s: stop, and say so (rather than the page waiting forever).
+	stalled := make(chan struct{})
+	go func() {
+		start := time.Now()
+		for time.Since(start) < startLimit {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Second):
+			}
+			if _, err := os.Stat(filepath.Join(s.dir, "index.m3u8")); err == nil {
+				return
+			}
+		}
+		close(stalled)
+		stop()
+	}()
+	err := cmd.Wait()
+	select {
+	case <-stalled:
+		msg := fmt.Sprintf("nothing arrived from the channel in %d seconds", int(startLimit/time.Second))
+		if t := strings.TrimSpace(errText.String()); t != "" {
+			msg += ": " + t
+		}
+		s.fail(msg)
+		return
+	default:
+	}
+	if err != nil && ctx.Err() == nil {
+		msg := strings.TrimSpace(errText.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		s.fail(msg)
+	}
+}
+
+// startLimit: how long a session may take to make its first piece of video.
+var startLimit = 45 * time.Second
+
+func (s *watchSession) fail(msg string) {
+	s.mu.Lock()
+	s.failure = msg
+	s.mu.Unlock()
+	ev("WARN", "browser playback stopped: %s", msg)
 }
 
 func (s *watchSession) touch() {
@@ -271,6 +322,30 @@ func (a *App) serveWatch(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "video/mp2t")
 	}
 	http.ServeFile(w, r, path)
+}
+
+// apiWatchStatus: GET /api/watch/{id}: whether a session is still going, and why it stopped if not
+// (the player shows this instead of the browser's short error code).
+func (a *App) apiWatchStatus(w http.ResponseWriter, r *http.Request) {
+	watching.Lock()
+	s := watching.m[r.PathValue("id")]
+	watching.Unlock()
+	if s == nil {
+		writeJSON(w, map[string]any{"running": false, "error": "The stream ended (closed, or idle for 45 s)."})
+		return
+	}
+	s.mu.Lock()
+	failure := s.failure
+	s.mu.Unlock()
+	select {
+	case <-s.done:
+		if failure == "" {
+			failure = "The stream ended."
+		}
+		writeJSON(w, map[string]any{"running": false, "error": failure})
+	default:
+		writeJSON(w, map[string]any{"running": true})
+	}
 }
 
 // apiStopWatch: DELETE /api/watch/{id}, when the page closes its player.

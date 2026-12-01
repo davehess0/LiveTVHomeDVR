@@ -39,6 +39,7 @@ func (a *App) routes() http.Handler {
 	m := http.NewServeMux()
 	m.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache") // always check for a newer page after an update
 		w.Write(indexHTML)
 	})
 	for p, ct := range appTypes {
@@ -58,6 +59,7 @@ func (a *App) routes() http.Handler {
 	}
 	m.HandleFunc("POST /api/watch", a.apiWatch)
 	m.HandleFunc("DELETE /api/watch/{id}", a.apiStopWatch)
+	m.HandleFunc("GET /api/watch/{id}", a.apiWatchStatus)
 	m.HandleFunc("GET /watch/{id}/{file}", a.serveWatch)
 	m.HandleFunc("GET /api/status", a.apiStatus)
 	m.HandleFunc("GET /api/channels", a.apiChannels)
@@ -638,6 +640,9 @@ func (fw flushWriter) Write(p []byte) (int, error) {
 }
 
 func clientName(r *http.Request) string {
+	if r.Header.Get("X-Watch") == "browser" {
+		return "web player"
+	}
 	host := r.RemoteAddr
 	if i := strings.LastIndex(host, ":"); i > 0 {
 		host = host[:i]

@@ -169,3 +169,21 @@ func TestFindBreaks(t *testing.T) {
 		t.Errorf("breaks = %v, want one from 300 to 420 s", got)
 	}
 }
+
+func TestIsMovie(t *testing.T) {
+	for _, c := range []struct {
+		a    Airing
+		want bool
+	}{
+		{Airing{Categories: []string{"Movies"}}, true},          // HDHomeRun
+		{Airing{Categories: []string{"Comedy", "Movie"}}, true}, // XMLTV
+		{Airing{Categories: []string{"Film"}}, true},
+		{Airing{SeriesID: "MV001234560000"}, true},
+		{Airing{Categories: []string{"Movie review"}}, false},
+		{Airing{Categories: []string{"Sports"}, SeriesID: "SH0001"}, false},
+	} {
+		if got := isMovie(c.a); got != c.want {
+			t.Errorf("isMovie(%+v) = %v", c.a, got)
+		}
+	}
+}

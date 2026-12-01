@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -39,6 +40,23 @@ type Airing struct {
 	SeriesID     string   `json:"seriesId,omitempty"`
 	First        bool     `json:"first,omitempty"` // a new episode, not a rerun
 	Categories   []string `json:"categories,omitempty"`
+	Movie        bool     `json:"movie,omitempty"` // so the record menus say "movie" and offer no series
+}
+
+var movieCategory = regexp.MustCompile(`(?i)^(movies?|films?|feature films?|tv movies?)$`)
+
+// isMovie: the guide calls it a movie (HDHomeRun: "Movies"; XMLTV: "Movie", "Film"…), or its
+// Gracenote id is a movie's (MV…).
+func isMovie(a Airing) bool {
+	if strings.HasPrefix(a.SeriesID, "MV") {
+		return true
+	}
+	for _, c := range a.Categories {
+		if movieCategory.MatchString(strings.TrimSpace(c)) {
+			return true
+		}
+	}
+	return false
 }
 
 // The categories each IPTV source's playlist had on its last load (source id → categories).
@@ -154,6 +172,11 @@ func (a *App) reload(ctx context.Context) {
 	}
 	sort.SliceStable(chans, func(i, j int) bool { return numberLess(chans[i].Number, chans[j].Number) })
 
+	for _, list := range guide {
+		for i := range list {
+			list[i].Movie = isMovie(list[i])
+		}
+	}
 	byID := make(map[string]*Channel, len(chans))
 	for _, c := range chans {
 		byID[c.ID] = c
