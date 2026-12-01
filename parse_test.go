@@ -187,3 +187,27 @@ func TestIsMovie(t *testing.T) {
 		}
 	}
 }
+
+// A break with promos of odd lengths between the ads (as diginets like Laff run them) is still one
+// break; scene fades minutes apart in the show aren't a break; a fade just after a break doesn't
+// stretch it.
+func TestBreaksWithPromos(t *testing.T) {
+	// Show fades at 100 and 400 s. A break from 600 s: 30, 30, 22 (a promo), 30, 15, 7 (a bumper), 30 s.
+	// Then a scene fade 40 s after the break's last ad.
+	points := []float64{100, 400}
+	p := 600.0
+	points = append(points, p)
+	for _, g := range []float64{30, 30, 22, 30, 15, 7, 30} {
+		p += g
+		points = append(points, p)
+	}
+	points = append(points, p+40)
+	got := breaksFrom(points)
+	if len(got) != 1 || got[0][0] != 600 || got[0][1] != p {
+		t.Errorf("breaks = %v, want one from 600 to %.0f s", got, p)
+	}
+	// The show alone: fades now and then, never at ad spacing for long.
+	if got := breaksFrom([]float64{60, 75, 400, 800, 1200}); len(got) != 0 {
+		t.Errorf("found breaks in the show: %v", got)
+	}
+}

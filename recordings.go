@@ -42,6 +42,7 @@ type Recording struct {
 	// whether it's been converted to H.264. Post says what's being done to it right now.
 	Commercials        [][2]float64 `json:"commercials,omitempty"`
 	CommercialsChecked bool         `json:"commercialsChecked,omitempty"`
+	CommercialsVersion int          `json:"commercialsVersion,omitempty"` // which detector looked (see commercialsVersion)
 	Converted          bool         `json:"converted,omitempty"`
 	Post               string       `json:"post,omitempty"`
 

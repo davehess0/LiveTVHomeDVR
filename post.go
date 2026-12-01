@@ -60,11 +60,15 @@ func (a *App) postLoop(ctx context.Context) {
 	}
 }
 
+// commercialsVersion: the commercial detector's version. Recordings checked by an older one are
+// checked again (2: odd-length promos don't split a break; one-frame black with a logo counts).
+const commercialsVersion = 2
+
 func (a *App) needsPost(r Recording) bool {
 	a.mu.RLock()
 	detect, convert := a.settings.DetectCommercials, a.settings.Convert
 	a.mu.RUnlock()
-	return (detect && !r.CommercialsChecked) || (convert != "" && convert != "off" && !r.Converted)
+	return (detect && r.CommercialsVersion < commercialsVersion) || (convert != "" && convert != "off" && !r.Converted)
 }
 
 func (a *App) postProcess(ctx context.Context, id string) {
@@ -93,20 +97,22 @@ func (a *App) postProcess(ctx context.Context, id string) {
 	detect, convert := a.settings.DetectCommercials, a.settings.Convert
 	a.mu.RUnlock()
 
-	if detect && !r.CommercialsChecked {
+	if detect && r.CommercialsVersion < commercialsVersion {
 		a.recs.update(id, func(x *Recording) { x.Post = "Finding commercials" })
 		t0 := time.Now()
-		breaks, err := detectCommercials(ctx, ff, path)
+		breaks, stats, err := detectCommercials(ctx, ff, path)
 		if ctx.Err() != nil {
 			return
 		}
 		a.recs.update(id, func(x *Recording) {
 			x.Post, x.CommercialsChecked, x.Commercials = "", true, breaks
+			x.CommercialsVersion = commercialsVersion
 		})
 		if err != nil {
 			ev("WARN", "%s: couldn't look for commercials (%v)", r.Title, err)
 		} else {
-			ev("DONE", "%s %s · %d commercial breaks found in %s", r.Title, r.Episode, len(breaks), time.Since(t0).Round(time.Second))
+			ev("DONE", "%s %s · %d commercial breaks found in %s (%s moments)", r.Title, r.Episode, len(breaks),
+				time.Since(t0).Round(time.Second), stats)
 		}
 		a.recs.save()
 	}
@@ -170,16 +176,23 @@ var (
 // ends on a moment of black picture and silence, and ads run standard lengths (15, 30, 60 s…).
 // A run of such moments spaced at ad lengths, a minute or more in all, is a break.
 // Returns [start, end] pairs in seconds from the start of the file.
-func detectCommercials(ctx context.Context, ff, path string) ([][2]float64, error) {
+// detectStats: what the detector saw, for the event log (to tell "no ads" from "no markers").
+type detectStats struct{ blacks, silences, both int }
+
+func (d detectStats) String() string {
+	return fmt.Sprintf("%d black, %d silent, %d both", d.blacks, d.silences, d.both)
+}
+
+func detectCommercials(ctx context.Context, ff, path string) ([][2]float64, detectStats, error) {
 	cmd := lowPriority(ctx, ff, "-hide_banner", "-nostdin", "-nostats", "-i", path,
-		"-map", "0:v:0", "-map", "0:a:0?", "-vf", "scale=320:-2,blackdetect=d=0.1:pix_th=0.12",
-		"-af", "silencedetect=noise=-45dB:d=0.12", "-f", "null", "-")
+		"-map", "0:v:0", "-map", "0:a:0?", "-vf", "scale=320:-2,blackdetect=d=0.03:pix_th=0.12:pic_th=0.90",
+		"-af", "silencedetect=noise=-45dB:d=0.05", "-f", "null", "-")
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
-		return nil, err
+		return nil, detectStats{}, err
 	}
 	if err := cmd.Start(); err != nil {
-		return nil, err
+		return nil, detectStats{}, err
 	}
 	var blacks, silences [][2]float64
 	open := math.NaN() // start of the silence being read
@@ -202,14 +215,15 @@ func detectCommercials(ctx context.Context, ff, path string) ([][2]float64, erro
 		}
 	}
 	if err := cmd.Wait(); err != nil && ctx.Err() == nil && len(blacks) == 0 {
-		return nil, fmt.Errorf("ffmpeg: %v", err)
+		return nil, detectStats{}, fmt.Errorf("ffmpeg: %v", err)
 	}
-	return findBreaks(blacks, silences), nil
+	points := boundaries(blacks, silences)
+	return breaksFrom(points), detectStats{len(blacks), len(silences), len(points)}, nil
 }
 
-// findBreaks turns black and silent moments into commercial breaks (see detectCommercials).
-func findBreaks(blacks, silences [][2]float64) [][2]float64 {
-	// Moments that are both black and silent.
+// boundaries: moments that are both black and silent (where one ad, or the show, ends and the
+// next begins), in order.
+func boundaries(blacks, silences [][2]float64) []float64 {
 	var points []float64
 	for _, b := range blacks {
 		for _, s := range silences {
@@ -223,32 +237,57 @@ func findBreaks(blacks, silences [][2]float64) [][2]float64 {
 		}
 	}
 	sort.Float64s(points)
+	return points
+}
+
+// findBreaks turns black and silent moments into commercial breaks (see detectCommercials).
+func findBreaks(blacks, silences [][2]float64) [][2]float64 {
+	return breaksFrom(boundaries(blacks, silences))
+}
+
+// breaksFrom finds the breaks among the boundaries. In a break they come close together (an ad or
+// promo every 10 to 60 s), while the show runs minutes between them. So: a run of boundaries no
+// more than 65 s apart (or 90 / 120 s, long ads) is a break if it lasts 50 s or more (two ads at
+// least), has at least 3 boundaries, and at least half its gaps are standard ad lengths. Odd-length
+// promos inside a break no longer split it. A run's ends are trimmed back to standard-length gaps,
+// so a scene fade just after a break doesn't stretch it into the show.
+func breaksFrom(points []float64) [][2]float64 {
 	isSpot := func(g float64) bool {
 		for _, s := range spotSizes {
-			if math.Abs(g-s) <= 1.5 {
+			if math.Abs(g-s) <= 2 {
 				return true
 			}
 		}
 		return false
 	}
+	joins := func(g float64) bool { return g <= 65 || (g <= 125 && isSpot(g)) }
 	var out [][2]float64
-	for i := 0; i+1 < len(points); {
-		if !isSpot(points[i+1] - points[i]) {
-			i++
-			continue
-		}
-		j := i + 1
-		for j+1 < len(points) && isSpot(points[j+1]-points[j]) {
+	for i := 0; i < len(points); {
+		j := i
+		for j+1 < len(points) && joins(points[j+1]-points[j]) {
 			j++
 		}
-		if points[j]-points[i] >= 50 { // a break is two or more ads; one lone gap could be the show
-			if n := len(out); n > 0 && points[i]-out[n-1][1] < 10 {
-				out[n-1][1] = points[j]
-			} else {
-				out = append(out, [2]float64{points[i], points[j]})
+		a, b := i, j
+		for a < b && !isSpot(points[a+1]-points[a]) {
+			a++
+		}
+		for b > a && !isSpot(points[b]-points[b-1]) {
+			b--
+		}
+		spots := 0
+		for k := a; k < b; k++ {
+			if isSpot(points[k+1] - points[k]) {
+				spots++
 			}
 		}
-		i = j
+		if span := points[b] - points[a]; b-a >= 2 && span >= 50 && span <= 10*60 && spots*2 >= b-a {
+			if n := len(out); n > 0 && points[a]-out[n-1][1] < 10 {
+				out[n-1][1] = points[b]
+			} else {
+				out = append(out, [2]float64{points[a], points[b]})
+			}
+		}
+		i = j + 1
 	}
 	return out
 }

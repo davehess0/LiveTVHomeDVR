@@ -30,7 +30,7 @@ func TestCommercialsAndConversion(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	breaks, err := detectCommercials(ctx, ff, src)
+	breaks, _, err := detectCommercials(ctx, ff, src)
 	if err != nil {
 		t.Fatal(err)
 	}
