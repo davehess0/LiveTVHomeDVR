@@ -2,8 +2,16 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Live TV Home DVR</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#10131a">
+<link rel="icon" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="DVR">
 <style>
 /* Calm Glass: dim frosted panels on a dark slate wall with faint muted glows.
    Red = recording, amber = someone watching live; everything else neutral. */
@@ -23,7 +31,7 @@ body { font: 15px/1.45 var(--sans); color: var(--fg);
     radial-gradient(40% 40% at 80% 10%, rgba(150,92,70,.18), rgba(150,92,70,0) 70%),
     var(--wall);
   background-attachment: fixed; }
-.wrap { max-width: 1260px; margin: 0 auto; padding: 24px max(16px, env(safe-area-inset-right)) 48px max(16px, env(safe-area-inset-left)); display: flex; flex-direction: column; gap: 22px; }
+.wrap { max-width: 1260px; margin: 0 auto; padding: max(24px, calc(env(safe-area-inset-top) + 8px)) max(16px, env(safe-area-inset-right)) max(48px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); display: flex; flex-direction: column; gap: 22px; }
 .glass { background: var(--glass); -webkit-backdrop-filter: blur(26px) saturate(140%); backdrop-filter: blur(26px) saturate(140%);
   border: 1px solid var(--edge); box-shadow: inset 0 1px 0 var(--hi), 0 16px 40px rgba(0,0,0,.35); }
 .pill { background: rgba(255,255,255,.06); border: 1px solid var(--edge); box-shadow: inset 0 1px 0 rgba(255,255,255,.12); }
@@ -561,6 +569,9 @@ async function refresh() {
     }
   } catch (e) { $('#clock').textContent = e.message; }
 }
+// As an installed app (where the browser allows it: HTTPS, or this device itself).
+if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('/sw.js').catch(() => {});
+
 refresh();
 // Not while a menu, the categories window or a drop-down is open: the redraw would close it.
 setInterval(() => { if ($('#menu').hidden && $('#cats').hidden && document.activeElement?.tagName !== 'SELECT') refresh(); }, 5000);

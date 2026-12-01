@@ -219,6 +219,11 @@ func (a *App) schedulerLoop(ctx context.Context) {
 }
 
 func (a *App) tick() {
+	// At startup, wait (up to a minute) for the channel list, so a recording that's due doesn't
+	// start before its channel is known.
+	if !a.loaded.Load() && time.Since(a.started) < time.Minute {
+		return
+	}
 	now := time.Now().Unix()
 	for _, r := range a.recs.all() {
 		if r.Status != "scheduled" {

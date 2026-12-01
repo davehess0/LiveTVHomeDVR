@@ -30,3 +30,22 @@ func TestEmptyListsAreLists(t *testing.T) {
 		t.Errorf("status has no empty sources list: %s", w.Body.String())
 	}
 }
+
+// The installable-app files are there, with the types browsers want, even with an API key set.
+func TestAppFiles(t *testing.T) {
+	a := testApp(t, nil)
+	a.apiKey = "secret"
+	h := a.routes()
+	for p, ct := range appTypes {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", p, nil))
+		if w.Code != 200 || w.Header().Get("Content-Type") != ct || w.Body.Len() == 0 {
+			t.Errorf("%s: %d %q (%d bytes)", p, w.Code, w.Header().Get("Content-Type"), w.Body.Len())
+		}
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/api/status", nil))
+	if w.Code != 401 {
+		t.Errorf("the API answered without its key: %d", w.Code)
+	}
+}

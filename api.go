@@ -2,7 +2,7 @@ package main
 
 import (
 	"crypto/subtle"
-	_ "embed"
+	"embed"
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
@@ -19,12 +19,42 @@ import (
 //go:embed web/index.html
 var indexHTML []byte
 
+// The installable-app files (manifest, service worker, icons, offline page), served as they are.
+//
+//go:embed web/manifest.webmanifest web/sw.js web/offline.html web/icon-192.png web/icon-512.png web/icon-maskable-512.png web/apple-touch-icon.png
+var appFiles embed.FS
+
+var appTypes = map[string]string{
+	"/manifest.webmanifest":  "application/manifest+json",
+	"/sw.js":                 "text/javascript; charset=utf-8",
+	"/offline.html":          "text/html; charset=utf-8",
+	"/icon-192.png":          "image/png",
+	"/icon-512.png":          "image/png",
+	"/icon-maskable-512.png": "image/png",
+	"/apple-touch-icon.png":  "image/png",
+}
+
 func (a *App) routes() http.Handler {
 	m := http.NewServeMux()
 	m.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Write(indexHTML)
 	})
+	for p, ct := range appTypes {
+		p, ct := p, ct
+		m.HandleFunc("GET "+p, func(w http.ResponseWriter, r *http.Request) {
+			b, err := appFiles.ReadFile("web" + p)
+			if err != nil {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", ct)
+			if p == "/sw.js" {
+				w.Header().Set("Cache-Control", "no-cache") // so a new version of the app is picked up
+			}
+			w.Write(b)
+		})
+	}
 	m.HandleFunc("GET /api/status", a.apiStatus)
 	m.HandleFunc("GET /api/channels", a.apiChannels)
 	m.HandleFunc("GET /api/guide", a.apiGuide)
@@ -85,7 +115,7 @@ func (a *App) routes() http.Handler {
 // loads without it and asks for the key.
 func (a *App) auth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if a.apiKey == "" || r.URL.Path == "/" {
+		if a.apiKey == "" || r.URL.Path == "/" || appTypes[r.URL.Path] != "" { // the page and app files carry no data
 			next.ServeHTTP(w, r)
 			return
 		}

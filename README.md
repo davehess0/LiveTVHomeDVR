@@ -4,7 +4,7 @@ A small DVR server for HDHomeRun tuners and IPTV playlists, built to run in Dock
 
 It's one Go program with no outside libraries. It uses about 20–50 MB of memory, and the image runs on Intel/AMD, 64-bit ARM and 32-bit ARM. That covers most NAS boxes and the Raspberry Pi.
 
-> **Early version (0.4.1).** Recording, live TV and the guide work and have been tested against a real HDHomeRun. It hasn't been run on many NAS models yet. If something doesn't work on yours, please [open an issue](https://github.com/davehess0/LiveTVHomeDVR/issues) with the container's log.
+> **Early version (0.5).** Recording, live TV and the guide work and have been tested against a real HDHomeRun. It hasn't been run on many NAS models yet. If something doesn't work on yours, please [open an issue](https://github.com/davehess0/LiveTVHomeDVR/issues) with the container's log.
 
 ## What it does
 
@@ -83,6 +83,19 @@ services:
 Use the compose file above, or the `docker run` command in [Quick start](#quick-start-any-machine-with-docker). Keep host networking, and map `/config` and `/recordings` to folders on your storage.
 
 **Disk space:** HD channels from an antenna use about 6–8 GB per hour of recording.
+
+## Install it as an app
+
+The web page works as an app on phones, tablets and computers: its own icon, full screen, and a "Can't reach the DVR" page instead of a browser error when it's out of reach.
+
+- **iPhone and iPad:** open the page in Safari → Share → **Add to Home Screen**. This works with the plain `http://` address.
+- **Android, Windows, Mac (Chrome or Edge):** browsers only install a site as an app over **HTTPS**. Over plain `http://` you get a home-screen shortcut that opens in the browser. For the real app, give the DVR an HTTPS address with Tailscale (below). It works away from home too.
+
+**An HTTPS address with Tailscale** (after setting up Tailscale as in [Watching away from home](#watching-away-from-home)):
+
+1. In the [Tailscale admin console](https://login.tailscale.com/admin/dns), turn on **MagicDNS** and **HTTPS Certificates**.
+2. On the NAS, over SSH, run once: `sudo tailscale serve --bg 8866`. On Synology the command is `/var/packages/Tailscale/target/bin/tailscale`.
+3. Open `https://<your NAS's name>.<your tailnet>.ts.net` (the Tailscale app shows the name) on any device signed in to Tailscale, and choose **Install app** (Chrome: menu → *Add to Home screen* → *Install*).
 
 ## Converting recordings with the NAS's graphics
 

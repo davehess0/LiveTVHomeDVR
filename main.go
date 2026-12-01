@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -39,6 +40,7 @@ type App struct {
 	ctx     context.Context // the server's lifetime: recordings run under this, not a web request's
 	started time.Time
 	refresh chan struct{} // ask the refresh loop to reload now
+	loaded  atomic.Bool   // the channel list has loaded once (recordings wait for it at startup)
 }
 
 func env(name, def string) string {

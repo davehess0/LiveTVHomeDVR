@@ -163,6 +163,7 @@ func (a *App) reload(ctx context.Context) {
 	a.mu.Unlock()
 	a.tuners.setLimits(limits)
 	log.Printf("Loaded %d channels from %d sources in %.1f s", len(chans), len(sources), time.Since(t0).Seconds())
+	a.loaded.Store(true)
 	a.applyRules() // a new guide can hold new episodes for series rules
 }
 
