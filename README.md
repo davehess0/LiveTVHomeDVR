@@ -239,8 +239,13 @@ Settings and the recordings list are kept in `/config`, so they survive updates.
 | `DVR_CONFIG` | `/config` | Settings and the recordings list |
 | `DVR_RECORDINGS` | `/recordings` | Where recordings are saved |
 | `DVR_DNS` | (system) | `host:53`, a DNS server to use on systems without `/etc/resolv.conf` |
+| `SENTRY_DSN` | the developer's project | Where error reports go (see below). `off` turns them off; a DSN of your own sends them to your Sentry project. |
 
 Recording start and end padding is set on the web page (**Sources → Recording times**) and kept in `/config/settings.json`. Series are kept in `/config/rules.json`.
+
+## Error reports
+
+The server sends crashes, the event log's lines and its warnings to the developer's [Sentry](https://sentry.io) project, plus a sample of API request timings, so problems can be found and fixed. Before anything is sent, every web address is cut to its host (`http://provider.example.com/…`), so IPTV usernames and passwords, tokens and API keys stay on your server. Request headers and cookies aren't sent. To turn it off, set `SENTRY_DSN=off` in the compose file's `environment:` section.
 
 ## Troubleshooting
 
@@ -278,7 +283,7 @@ Recording start and end padding is set on the web page (**Sources → Recording 
 
 ```sh
 git clone https://github.com/davehess0/LiveTVHomeDVR && cd LiveTVHomeDVR
-go test ./...
+go test ./...   # needs Go 1.25+
 docker build -t livetvhomedvr .
 ```
 
