@@ -21,7 +21,7 @@ var indexHTML []byte
 
 // The installable-app files (manifest, service worker, icons, offline page), served as they are.
 //
-//go:embed web/manifest.webmanifest web/sw.js web/offline.html web/icon-192.png web/icon-512.png web/icon-maskable-512.png web/apple-touch-icon.png
+//go:embed web/manifest.webmanifest web/sw.js web/offline.html web/icon-192.png web/icon-512.png web/icon-maskable-512.png web/apple-touch-icon.png web/hls.light.min.js
 var appFiles embed.FS
 
 var appTypes = map[string]string{
@@ -32,6 +32,7 @@ var appTypes = map[string]string{
 	"/icon-512.png":          "image/png",
 	"/icon-maskable-512.png": "image/png",
 	"/apple-touch-icon.png":  "image/png",
+	"/hls.light.min.js":      "text/javascript; charset=utf-8", // hls.js 1.5.17 (Apache-2.0), the browser player
 }
 
 func (a *App) routes() http.Handler {
@@ -55,6 +56,9 @@ func (a *App) routes() http.Handler {
 			w.Write(b)
 		})
 	}
+	m.HandleFunc("POST /api/watch", a.apiWatch)
+	m.HandleFunc("DELETE /api/watch/{id}", a.apiStopWatch)
+	m.HandleFunc("GET /watch/{id}/{file}", a.serveWatch)
 	m.HandleFunc("GET /api/status", a.apiStatus)
 	m.HandleFunc("GET /api/channels", a.apiChannels)
 	m.HandleFunc("GET /api/guide", a.apiGuide)
@@ -115,7 +119,8 @@ func (a *App) routes() http.Handler {
 // loads without it and asks for the key.
 func (a *App) auth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if a.apiKey == "" || r.URL.Path == "/" || appTypes[r.URL.Path] != "" { // the page and app files carry no data
+		// The page and app files carry no data; a browser stream's address holds a long random id.
+		if a.apiKey == "" || r.URL.Path == "/" || appTypes[r.URL.Path] != "" || strings.HasPrefix(r.URL.Path, "/watch/") {
 			next.ServeHTTP(w, r)
 			return
 		}

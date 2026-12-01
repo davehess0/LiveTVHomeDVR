@@ -41,6 +41,7 @@ type App struct {
 	started time.Time
 	refresh chan struct{} // ask the refresh loop to reload now
 	loaded  atomic.Bool   // the channel list has loaded once (recordings wait for it at startup)
+	listen  string        // the address served on (browser playback reads live TV from it)
 }
 
 func env(name, def string) string {
@@ -101,7 +102,9 @@ func main() {
 	go a.refreshLoop(ctx)
 	go a.schedulerLoop(ctx)
 	go a.postLoop(ctx)
+	go a.watchReaper(ctx)
 
+	a.listen = listen
 	srv := &http.Server{Addr: listen, Handler: a.routes(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {

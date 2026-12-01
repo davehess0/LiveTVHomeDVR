@@ -101,6 +101,12 @@ nav.tabs button[aria-selected="true"] { background: rgba(255,255,255,.16); color
 #catlist label:hover { background: rgba(255,255,255,.06); }
 #catlist label span:first-of-type { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #catlist input { width: 18px; height: 18px; accent-color: #8ea3cf; }
+#player { position: fixed; inset: 0; z-index: 40; background: #000; display: flex; flex-direction: column; }
+#player video { flex: 1; min-height: 0; width: 100%; background: #000; }
+#player .bar { display: flex; align-items: center; gap: 12px; padding: max(12px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) 12px max(16px, env(safe-area-inset-left));
+  background: rgba(16,19,26,.92); }
+#player .bar b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#pstatus { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); text-align: center; color: var(--dim); max-width: 80%; pointer-events: none; }
 #menu label { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--dim); padding: 2px 4px; }
 .log { font-size: 14px; line-height: 1.9; color: #c9cfda; overflow-x: auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .log .when { display: inline-block; width: 78px; }
@@ -237,6 +243,7 @@ code { font-family: inherit; font-size: 13px; word-break: break-all; color: #d6d
 
 <div id="menu" role="dialog" aria-label="Record" hidden>
   <div><b id="mtitle"></b><div id="msub" class="dim mono" style="font-size: 12px"></div></div>
+  <button class="opt" data-act="watch"><b>Watch now</b><span id="m-watch">What's on this channel, in this browser</span></button>
   <button class="opt" data-act="one"><b>Record this episode</b><span id="m-one">Just this airing</span></button>
   <button class="opt" data-act="new"><b>Record new episodes</b><span>Every first airing of this show from now on</span></button>
   <button class="opt" data-act="all"><b>Record every episode I don't have</b><span>Any airing of an episode not recorded yet, reruns included</span></button>
@@ -258,6 +265,11 @@ code { font-family: inherit; font-size: 13px; word-break: break-all; color: #d6d
       <button class="btn" id="catsave" type="button" style="background: rgba(255,255,255,.16)">Save</button>
     </div>
   </div>
+</div>
+<div id="player" role="dialog" aria-modal="true" aria-labelledby="ptitle" hidden>
+  <div class="bar"><b id="ptitle"></b><button class="btn" id="pclose" type="button">Close</button></div>
+  <video id="pvideo" playsinline autoplay></video>
+  <div id="pstatus"></div>
 </div>
 <div id="toast" hidden></div>
 
@@ -412,6 +424,7 @@ document.querySelectorAll('#menu [data-act]').forEach(b => b.onclick = async () 
   const {ch, a, r} = menuFor, act = b.dataset.act;
   closeMenu();
   try {
+    if (act === 'watch') { openPlayer({channelId: ch.id}, ch.number + ' ' + ch.name); return; }
     if (act === 'one') { const x = await api('/api/recordings', {method: 'POST', body: {channelId: ch.id, start: a.start}}); toast((x.status === 'recording' ? 'Recording ' : 'Will record ') + x.title); }
     else if (act === 'cancel') { await api('/api/recordings/' + r.id, {method: 'DELETE'}); toast('Cancelled'); }
     else { const x = await api('/api/rules', {method: 'POST', body: {channelId: ch.id, start: a.start, mode: act, anyChannel: $('#anych').checked}});
@@ -436,6 +449,7 @@ function drawRecordings() {
       <div style="flex: 1 1 260px; min-width: 0"><b>${esc(r.title)}</b> <span class="dim">${esc(epline(r))}</span>
         <div class="mono dim" style="font-size: 12px">${dayName(r.start)} ${hm(r.start)}–${hm(r.end)} · ${esc(r.channelNumber)} ${esc(r.channelName)}${r.bytes ? ' · ' + size(r.bytes) : ''}${r.gaps ? ' · ' + r.gaps + ' gaps' : ''}${r.ruleId ? ' · series' : ''}${r.commercialsChecked ? ' · ' + (r.commercials || []).length + ' commercial breaks' : ''}${r.converted ? ' · H.264' : ''}${r.post ? ' · ' + esc(r.post) + '…' : ''}</div>
         ${r.error ? `<div class="err">${esc(r.error)}</div>` : ''}</div>
+      ${(r.status === 'done' || r.status === 'recording') && r.bytes > 0 ? `<button class="btn" data-play="${r.id}">${r.position > 30 && !r.watched ? 'Resume' : 'Play'}</button>` : ''}
       ${r.status === 'recording' ? `<button class="btn stop" data-stop="${r.id}">Stop</button>` : ''}
       ${r.status === 'scheduled' ? `<button class="btn" data-del="${r.id}">Cancel</button>` : ''}
       ${r.status === 'done' || r.status === 'failed' ? `<button class="btn" data-del="${r.id}" data-file="1">Delete</button>` : ''}
@@ -451,6 +465,11 @@ function drawRecordings() {
         ${[0, 1, 3, 5, 10, 20].map(n => `<option value="${n}" ${(r.keepLast || 0) === n ? 'selected' : ''}>${n ? 'newest ' + n : 'all'}</option>`).join('')}
       </select></label>
     <button class="btn" data-rule="${r.id}">Remove</button></div>`).join('') || '<span class="dim">No series yet. Click a show in the guide and choose a series option.</span>';
+  document.querySelectorAll('[data-play]').forEach(b => b.onclick = () => {
+    const r = state.recs.find(x => x.id === b.dataset.play);
+    const start = r.position > 30 && !r.watched ? r.position : 0;
+    openPlayer({recordingId: r.id, start}, [r.title, r.episode].filter(Boolean).join(' · '), r);
+  });
   document.querySelectorAll('#reclist [data-stop]').forEach(b => b.onclick = async () => { await api('/api/recordings/' + b.dataset.stop, {method: 'DELETE'}); toast('Stopping'); setTimeout(refresh, 800); });
   document.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
     if (b.dataset.file && b.textContent !== 'Delete for good?') { b.textContent = 'Delete for good?'; return; }
@@ -482,6 +501,59 @@ function drawSources() {
   $('#m3ulink').textContent = location.origin + '/channels.m3u' + k;
   $('#xmllink').textContent = location.origin + '/xmltv.xml' + k;
 }
+
+// ---- watching in the browser ----
+// The DVR makes a browser-friendly HLS stream (see watch.go); Safari plays HLS itself, other browsers
+// through hls.js (served by the DVR, loaded the first time it's needed).
+let play = null;
+function loadHls() {
+  if (window.Hls) return Promise.resolve();
+  return new Promise((ok, no) => { const s = document.createElement('script'); s.src = '/hls.light.min.js'; s.onload = ok; s.onerror = () => no(new Error("Couldn't load the player")); document.head.appendChild(s); });
+}
+async function openPlayer(body, title, rec) {
+  closeMenu();
+  const v = $('#pvideo');
+  $('#ptitle').textContent = title;
+  $('#pstatus').textContent = body.channelId ? 'Tuning… (converting for the browser can take a few seconds)' : 'Starting…';
+  $('#player').hidden = false;
+  v.controls = false; // until it plays, so the status text isn't covered
+  try {
+    const x = await api('/api/watch', {method: 'POST', body});
+    play = {id: x.id, rec, start: body.start || 0, hls: null};
+    v.onplaying = () => { $('#pstatus').textContent = ''; v.controls = true; };
+    if (v.canPlayType('application/vnd.apple.mpegurl')) {
+      v.src = x.url;
+    } else {
+      await loadHls();
+      if (!Hls.isSupported()) throw new Error("This browser can't play the stream");
+      play.hls = new Hls({manifestLoadingMaxRetry: 6, manifestLoadingRetryDelay: 1000, liveSyncDurationCount: 3});
+      play.hls.on(Hls.Events.ERROR, (e, d) => { if (d.fatal) $('#pstatus').textContent = 'Playback stopped (' + d.details + '). Close and try again.'; });
+      play.hls.loadSource(x.url);
+      play.hls.attachMedia(v);
+    }
+    v.play().catch(() => {});
+  } catch (e) { $('#pstatus').textContent = e.message; }
+}
+async function closePlayer() {
+  const v = $('#pvideo');
+  const p = play;
+  play = null;
+  $('#player').hidden = true;
+  if (p) {
+    if (p.rec && v.currentTime > 5) { // where you stopped, so Live TV Home and the page can resume
+      const pos = Math.round(p.start + v.currentTime), len = (p.rec.end + p.rec.padAfter) - (p.rec.start - p.rec.padBefore);
+      api('/api/recordings/' + p.rec.id + '/progress', {method: 'PUT', body: {position: pos, watched: pos > len * 0.9}}).catch(() => {});
+    }
+    if (p.hls) p.hls.destroy();
+    api('/api/watch/' + p.id, {method: 'DELETE'}).catch(() => {});
+  }
+  v.removeAttribute('src'); v.load();
+  refresh();
+}
+$('#pclose').onclick = closePlayer;
+$('#player').addEventListener('keydown', e => { if (e.key === 'Escape') closePlayer(); });
+// Closing the tab ends the stream too (or the DVR ends it after 45 s without requests).
+window.addEventListener('pagehide', () => { if (play) fetch('/api/watch/' + play.id, {method: 'DELETE', keepalive: true, headers: key ? {'X-Api-Key': key} : {}}).catch(() => {}); });
 
 // ---- IPTV categories ----
 let cats = null;
@@ -574,7 +646,7 @@ if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWor
 
 refresh();
 // Not while a menu, the categories window or a drop-down is open: the redraw would close it.
-setInterval(() => { if ($('#menu').hidden && $('#cats').hidden && document.activeElement?.tagName !== 'SELECT') refresh(); }, 5000);
+setInterval(() => { if ($('#menu').hidden && $('#cats').hidden && $('#player').hidden && document.activeElement?.tagName !== 'SELECT') refresh(); }, 5000);
 </script>
 </body>
 </html>

@@ -4,7 +4,7 @@ A small DVR server for HDHomeRun tuners and IPTV playlists, built to run in Dock
 
 It's one Go program with no outside libraries. It uses about 20–50 MB of memory, and the image runs on Intel/AMD, 64-bit ARM and 32-bit ARM. That covers most NAS boxes and the Raspberry Pi.
 
-> **Early version (0.5).** Recording, live TV and the guide work and have been tested against a real HDHomeRun. It hasn't been run on many NAS models yet. If something doesn't work on yours, please [open an issue](https://github.com/davehess0/LiveTVHomeDVR/issues) with the container's log.
+> **Early version (0.6).** Recording, live TV and the guide work and have been tested against a real HDHomeRun. It hasn't been run on many NAS models yet. If something doesn't work on yours, please [open an issue](https://github.com/davehess0/LiveTVHomeDVR/issues) with the container's log.
 
 ## What it does
 
@@ -83,6 +83,16 @@ services:
 Use the compose file above, or the `docker run` command in [Quick start](#quick-start-any-machine-with-docker). Keep host networking, and map `/config` and `/recordings` to folders on your storage.
 
 **Disk space:** HD channels from an antenna use about 6–8 GB per hour of recording.
+
+## Watch in the browser
+
+The web page (or the installed app) plays live TV and recordings: click a show in the guide → **Watch now**, or **Play / Resume** next to a recording. Closing the player saves where you stopped, so Live TV Home resumes from there too.
+
+Browsers can't play broadcast TV as it arrives (MPEG-2 video, AC-3 sound), so the DVR converts it with ffmpeg while you watch:
+- **Antenna channels, and recordings not converted to H.264:** the picture is converted to H.264 at 720p. With *Convert recordings → Using the NAS's Intel graphics* set (and `/dev/dri` added), the graphics do this easily. On the processor alone, a DS224+-class NAS manages about one stream at a time.
+- **IPTV channels and H.264 recordings:** only the sound is converted, which takes almost nothing.
+
+Up to three browsers can watch at once. A stream stops 45 seconds after its player closes. Live antenna channels share the tuner with TVs and recordings on the same channel, as always.
 
 ## Install it as an app
 
