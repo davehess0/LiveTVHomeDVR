@@ -413,7 +413,7 @@ document.querySelectorAll('#menu [data-act]').forEach(b => b.onclick = async () 
 });
 
 function drawLog(evs) {
-  $('#log').innerHTML = evs.slice(0, 12).map(e => `<div><span class="dim when">${hm(e.time)}</span><span class="kind k-${esc(e.kind)}">${esc(e.kind)}</span>${esc(e.text)}</div>`).join('') || '<span class="dim">Nothing yet.</span>';
+  $('#log').innerHTML = (evs || []).slice(0, 12).map(e => `<div><span class="dim when">${hm(e.time)}</span><span class="kind k-${esc(e.kind)}">${esc(e.kind)}</span>${esc(e.text)}</div>`).join('') || '<span class="dim">Nothing yet.</span>';
 }
 function drawUpNext() {
   const up = state.recs.filter(r => r.status === 'scheduled').sort((a, b) => a.start - b.start).slice(0, 5);
@@ -480,7 +480,7 @@ let cats = null;
 async function openCats(id, name) {
   try {
     const x = await api('/api/sources/' + id + '/categories');
-    if (!x.categories.length) { toast('No categories yet: the playlist has not loaded'); return; }
+    if (!(x.categories || []).length) { toast('No categories yet: the playlist has not loaded'); return; }
     cats = {id, list: x.categories.map(c => ({...c, on: !c.hidden})), max: x.maxChannels};
     $('#cattitle').textContent = 'Categories · ' + name;
     $('#catsearch').value = '';
@@ -542,7 +542,8 @@ let guideAt = 0;
 async function refresh() {
   try {
     const [status, recs, rules, evs] = await Promise.all([api('/api/status'), api('/api/recordings'), api('/api/rules'), api('/api/events')]);
-    state.status = status; state.recs = recs; state.rules = rules;
+    status.sources = status.sources || []; status.streams = status.streams || [];
+    state.status = status; state.recs = recs || []; state.rules = rules || [];
     drawStatus();
     if (tab === 'guide') {
       drawLog(evs); drawUpNext();

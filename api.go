@@ -120,7 +120,7 @@ func (a *App) apiStatus(w http.ResponseWriter, r *http.Request) {
 		InUse int `json:"inUse"`
 	}
 	leases := a.tuners.snapshot()
-	var sources []src
+	sources := []src{}
 	for _, s := range a.settings.Sources {
 		st := a.srcStatus[s.ID]
 		if st == nil {
@@ -153,7 +153,7 @@ func (a *App) apiStatus(w http.ResponseWriter, r *http.Request) {
 func (a *App) apiChannels(w http.ResponseWriter, r *http.Request) {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	writeJSON(w, a.channels)
+	writeJSON(w, append([]*Channel{}, a.channels...))
 }
 
 // GET /api/guide?start=<unix>&hours=<n>&channel=<id>: each channel with its airings in that window.
@@ -395,7 +395,7 @@ func (a *App) apiProgress(w http.ResponseWriter, r *http.Request) {
 func (a *App) apiSources(w http.ResponseWriter, r *http.Request) {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	writeJSON(w, a.settings.Sources)
+	writeJSON(w, append([]Source{}, a.settings.Sources...))
 }
 
 // POST /api/sources {"kind": "m3u", "name": ..., "url": ..., "guide": ..., "tuners": n}
@@ -456,7 +456,7 @@ func (a *App) apiCategories(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	categoriesMu.Lock()
-	cats := append([]Category(nil), categoriesBySource[id]...)
+	cats := append([]Category{}, categoriesBySource[id]...)
 	categoriesMu.Unlock()
 	for i := range cats {
 		cats[i].Hidden = hidden[cats[i].Name]

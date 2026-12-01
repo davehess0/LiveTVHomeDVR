@@ -75,7 +75,7 @@ func (s *RuleStore) save() {
 func (s *RuleStore) list() []Rule {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]Rule(nil), s.data.Rules...)
+	return append([]Rule{}, s.data.Rules...) // [] rather than null when there are none
 }
 
 func (s *RuleStore) remember(key string) {
