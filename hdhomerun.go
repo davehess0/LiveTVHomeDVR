@@ -299,3 +299,88 @@ func parseDiscoverReply(p []byte, ip string) string {
 	}
 	return strings.TrimRight(base, "/")
 }
+
+// favoritesEvery: how often the tuners' channel lists are checked for favorites added or removed in
+// the HDHomeRun app (a full reload, with the guide, is only every couple of hours).
+const favoritesEvery = 3 * time.Minute
+
+// favoritesLoop keeps each HDHomeRun channel's Favorite mark up to date, and reloads straight away
+// if a tuner's channel list itself changed (a new scan).
+func (a *App) favoritesLoop(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(favoritesEvery):
+		}
+		if a.syncFavorites(ctx) {
+			a.requestRefresh()
+		}
+	}
+}
+
+// syncFavorites reads each tuner's lineup and updates the favorites; true if a channel appeared or
+// disappeared (then a full reload is needed).
+func (a *App) syncFavorites(ctx context.Context) (changed bool) {
+	a.mu.RLock()
+	var sources []Source
+	for _, s := range a.settings.Sources {
+		if s.Kind == "hdhomerun" {
+			sources = append(sources, s)
+		}
+	}
+	a.mu.RUnlock()
+	for _, s := range sources {
+		base := strings.TrimRight(s.URL, "/")
+		var d hdhrDiscover
+		if err := getJSON(ctx, base+"/discover.json", &d); err != nil {
+			continue // offline for now: the next full reload says so
+		}
+		if d.LineupURL == "" {
+			d.LineupURL = base + "/lineup.json"
+		}
+		var lineup []hdhrLineup
+		if err := getJSON(ctx, d.LineupURL, &lineup); err != nil {
+			continue
+		}
+		fav := map[string]bool{}
+		for _, l := range lineup {
+			if l.URL != "" {
+				fav["hdhr-"+d.DeviceID+"-"+l.GuideNumber] = l.Favorite == 1
+			}
+		}
+		var added, removed []string
+		a.mu.Lock()
+		have := 0
+		for _, c := range a.channels {
+			if c.Source != s.ID {
+				continue
+			}
+			f, ok := fav[c.ID]
+			if !ok {
+				changed = true // gone from the tuner's list
+				continue
+			}
+			have++
+			if f != c.Favorite {
+				c.Favorite = f
+				if f {
+					added = append(added, c.Number+" "+c.Name)
+				} else {
+					removed = append(removed, c.Number+" "+c.Name)
+				}
+			}
+		}
+		a.mu.Unlock()
+		if have != len(fav) {
+			changed = true // new channels on the tuner
+		}
+		if len(added) > 0 {
+			ev("GUIDE", "%s: favorites added: %s", s.Name, strings.Join(added, ", "))
+		}
+		if len(removed) > 0 {
+			ev("GUIDE", "%s: favorites removed: %s", s.Name, strings.Join(removed, ", "))
+		}
+	}
+	return changed
+}

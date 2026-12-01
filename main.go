@@ -105,6 +105,7 @@ func main() {
 	go func() { defer crashReport(); a.schedulerLoop(ctx) }()
 	go func() { defer crashReport(); a.postLoop(ctx) }()
 	go func() { defer crashReport(); a.watchReaper(ctx) }()
+	go func() { defer crashReport(); a.favoritesLoop(ctx) }()
 
 	a.listen = listen
 	srv := &http.Server{Addr: listen, Handler: withTelemetry(a.routes()), ReadHeaderTimeout: 10 * time.Second}
