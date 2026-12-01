@@ -2,6 +2,7 @@ package main
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -16,12 +17,14 @@ type Tuners struct {
 }
 
 type Lease struct {
-	ID     int       `json:"id"`
-	Source string    `json:"source"`
-	Kind   string    `json:"kind"` // "record" or "live"
-	Label  string    `json:"label"`
-	Since  time.Time `json:"since"`
-	cancel func()
+	ID      int          `json:"id"`
+	Source  string       `json:"source"`
+	Kind    string       `json:"kind"`    // "record" or "live"
+	Channel string       `json:"channel"` // "4.3 Rewind"
+	Label   string       `json:"label"`   // the show being recorded, or who's watching
+	read    atomic.Int64 // counted as the stream arrives; atomic.Int64 stays aligned on 32-bit ARM
+	Since   time.Time    `json:"since"`
+	cancel  func()
 }
 
 func newTuners() *Tuners { return &Tuners{limits: map[string]int{}} }
@@ -44,17 +47,20 @@ func (t *Tuners) inUse(src string) int {
 
 // acquire takes a tuner on a source, or returns nil when they're all in use. cancel is called if
 // a recording needs this tuner back (live viewers only).
-func (t *Tuners) acquire(src, kind, label string, cancel func()) *Lease {
+func (t *Tuners) acquire(src, kind, channel, label string, cancel func()) *Lease {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if lim := t.limits[src]; lim > 0 && t.inUse(src) >= lim {
 		return nil
 	}
 	t.nextID++
-	l := &Lease{ID: t.nextID, Source: src, Kind: kind, Label: label, Since: time.Now(), cancel: cancel}
+	l := &Lease{ID: t.nextID, Source: src, Kind: kind, Channel: channel, Label: label, Since: time.Now(), cancel: cancel}
 	t.leases = append(t.leases, l)
 	return l
 }
+
+// add counts bytes read on this tuner (for its data rate on the status page).
+func (l *Lease) add(n int64) { l.read.Add(n) }
 
 func (t *Tuners) release(l *Lease) {
 	if l == nil {
@@ -88,12 +94,23 @@ func (t *Tuners) preemptLive(src string) bool {
 	return true
 }
 
-func (t *Tuners) snapshot() []Lease {
+// LeaseInfo is a tuner in use, as the status page shows it.
+type LeaseInfo struct {
+	ID      int       `json:"id"`
+	Source  string    `json:"source"`
+	Kind    string    `json:"kind"`
+	Channel string    `json:"channel"`
+	Label   string    `json:"label"`
+	Bytes   int64     `json:"bytes"`
+	Since   time.Time `json:"since"`
+}
+
+func (t *Tuners) snapshot() []LeaseInfo {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	out := make([]Lease, 0, len(t.leases))
+	out := make([]LeaseInfo, 0, len(t.leases))
 	for _, l := range t.leases {
-		out = append(out, *l)
+		out = append(out, LeaseInfo{ID: l.ID, Source: l.Source, Kind: l.Kind, Channel: l.Channel, Label: l.Label, Bytes: l.read.Load(), Since: l.Since})
 	}
 	return out
 }

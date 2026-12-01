@@ -36,6 +36,7 @@ type Recording struct {
 	End           int64    `json:"end"`
 	PadBefore     int      `json:"padBefore"` // seconds recorded before and after it
 	PadAfter      int      `json:"padAfter"`
+	RuleID        string   `json:"ruleId,omitempty"` // the series rule that scheduled it
 
 	Status string `json:"status"` // scheduled · recording · done · failed
 	Error  string `json:"error,omitempty"`
@@ -134,37 +135,49 @@ func (a *App) schedule(channelID string, start, end int64, title string) (Record
 	if ch == nil {
 		return Recording{}, errors.New("no such channel")
 	}
-	r := &Recording{ID: newID(), ChannelID: ch.ID, ChannelNumber: ch.Number, ChannelName: ch.Name, Created: time.Now().Unix()}
+	var r *Recording
 	if ai := airingAt(guide, start); ai != nil && (end == 0 || ai.Start == start) {
-		r.Title, r.EpisodeTitle, r.Episode, r.Synopsis = ai.Title, ai.EpisodeTitle, ai.Episode, ai.Synopsis
-		r.Image, r.SeriesID, r.Categories, r.First = ai.Image, ai.SeriesID, ai.Categories, ai.First
-		r.Start, r.End = ai.Start, ai.End
+		r = a.recordingFor(ch, *ai)
 	} else {
 		if end <= start {
 			return Recording{}, errors.New("nothing in the guide then: give an end time and a title")
 		}
-		r.Title, r.Start, r.End = firstNonEmpty(title, ch.Name), start, end
+		r = a.recordingFor(ch, Airing{Title: firstNonEmpty(title, ch.Name), Start: start, End: end})
 	}
 	if r.End < time.Now().Unix() {
 		return Recording{}, errors.New("that show has already ended")
 	}
+	got, isNew := a.add(r)
+	if isNew {
+		a.recs.save()
+	}
+	return got, nil
+}
+
+// recordingFor is a scheduled recording of one airing, with the padding from settings.
+func (a *App) recordingFor(ch *Channel, ai Airing) *Recording {
+	r := &Recording{ID: newID(), ChannelID: ch.ID, ChannelNumber: ch.Number, ChannelName: ch.Name, Created: time.Now().Unix(),
+		Title: ai.Title, EpisodeTitle: ai.EpisodeTitle, Episode: ai.Episode, Synopsis: ai.Synopsis, Image: ai.Image,
+		SeriesID: ai.SeriesID, Categories: ai.Categories, First: ai.First, Start: ai.Start, End: ai.End, Status: "scheduled"}
 	a.mu.RLock()
 	r.PadBefore, r.PadAfter = a.settings.PadBeforeSec, a.settings.PadAfterSec
 	a.mu.RUnlock()
-	r.Status = "scheduled"
+	return r
+}
 
+// add puts a recording on the list, unless that airing is already on it (then it returns that one).
+func (a *App) add(r *Recording) (Recording, bool) {
 	a.recs.mu.Lock()
 	for _, x := range a.recs.items {
 		if x.ChannelID == r.ChannelID && x.Start == r.Start && x.Status != "failed" {
 			a.recs.mu.Unlock()
-			return *x, nil
+			return *x, false
 		}
 	}
 	a.recs.items[r.ID] = r
 	a.recs.mu.Unlock()
-	a.recs.save()
-	log.Printf("Scheduled %s on %s %s at %s", r.Title, ch.Number, ch.Name, time.Unix(r.Start, 0).Format("Mon 15:04"))
-	return *r, nil
+	ev("SCHED", "%s %s on %s %s at %s", r.Title, r.Episode, r.ChannelNumber, r.ChannelName, time.Unix(r.Start, 0).Format("Mon 15:04"))
+	return *r, true
 }
 
 // ---- running recordings ----
@@ -234,7 +247,7 @@ func (a *App) startRecording(id string) {
 	}
 	a.recs.update(id, func(x *Recording) { x.Status, x.File, x.Error = "recording", r.File, "" })
 	a.recs.save()
-	log.Printf("Recording %s (%s) on %s until %s", r.Title, r.Episode, r.ChannelNumber, time.Unix(r.until(), 0).Format("15:04"))
+	ev("REC", "start %s %s on %s · until %s", r.Title, r.Episode, r.ChannelNumber, time.Unix(r.until(), 0).Format("15:04"))
 	go func() {
 		defer running.wg.Done()
 		defer func() {
@@ -256,7 +269,7 @@ func (a *App) record(ctx context.Context, r Recording) {
 	}
 	if err != nil {
 		a.recs.update(r.ID, func(x *Recording) { x.Status, x.Error = "failed", "can't write the file: "+err.Error() })
-		log.Printf("%s: can't write %s: %v", r.Title, path, err)
+		ev("WARN", "%s: can't write %s: %v", r.Title, path, err)
 		return
 	}
 	defer f.Close()
@@ -264,7 +277,7 @@ func (a *App) record(ctx context.Context, r Recording) {
 	problem := ""
 	note := func(msg string) {
 		if msg != problem {
-			log.Printf("%s: %s", r.Title, msg)
+			ev("WARN", "%s: %s", r.Title, msg)
 			problem = msg
 		}
 		a.recs.update(r.ID, func(x *Recording) { x.Error = msg })
@@ -277,7 +290,7 @@ func (a *App) record(ctx context.Context, r Recording) {
 			sleepCtx(ctx, 15*time.Second)
 			continue
 		}
-		lease := a.tuners.acquire(ch.Source, "record", r.Title, nil)
+		lease := a.tuners.acquire(ch.Source, "record", ch.Number+" "+ch.Name, strings.TrimSpace(r.Title+" "+r.Episode), nil)
 		if lease == nil {
 			if a.tuners.preemptLive(ch.Source) {
 				note("took a tuner from a TV that was watching live")
@@ -293,6 +306,7 @@ func (a *App) record(ctx context.Context, r Recording) {
 		}
 		started = true
 		err := copyStream(ctx, ch.Upstream, f, func(n int64) {
+			lease.add(n)
 			a.recs.update(r.ID, func(x *Recording) {
 				x.Bytes += n
 				if x.Error != "" {
@@ -326,7 +340,14 @@ func (a *App) record(ctx context.Context, r Recording) {
 	})
 	a.recs.save()
 	got, _ := a.recs.get(r.ID)
-	log.Printf("Finished %s: %s, %d MB, %d gaps", r.Title, got.Status, got.Bytes>>20, got.Gaps)
+	if got.Status == "done" { // "episodes I don't have" now counts this one, even if it's deleted later
+		a.rules.remember(episodeKey(got.Title, got.Episode, got.EpisodeTitle))
+	}
+	kind := "DONE"
+	if got.Status != "done" {
+		kind = "WARN"
+	}
+	ev(kind, "%s %s · %s · %.1f GB · %d gaps", r.Title, r.Episode, got.Status, float64(got.Bytes)/1e9, got.Gaps)
 }
 
 func (a *App) stopRecording(id string) {

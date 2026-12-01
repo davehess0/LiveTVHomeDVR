@@ -35,6 +35,7 @@ type App struct {
 
 	tuners  *Tuners
 	recs    *RecStore
+	rules   *RuleStore
 	ctx     context.Context // the server's lifetime: recordings run under this, not a web request's
 	started time.Time
 	refresh chan struct{} // ask the refresh loop to reload now
@@ -80,6 +81,10 @@ func main() {
 	a.recs = newRecStore(filepath.Join(a.cfgDir, "recordings.json"))
 	if err := a.recs.load(); err != nil {
 		log.Fatalf("Can't read the recordings list: %v", err)
+	}
+	a.rules = newRuleStore(filepath.Join(a.cfgDir, "rules.json"))
+	if err := a.rules.load(); err != nil {
+		log.Fatalf("Can't read the series rules: %v", err)
 	}
 
 	log.Printf("Live TV Home DVR %s · config %s · recordings %s · listening on %s", version, a.cfgDir, a.recDir, listen)

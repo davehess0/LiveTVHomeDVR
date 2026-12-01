@@ -7,7 +7,6 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -34,6 +33,22 @@ func (a *App) routes() http.Handler {
 	m.HandleFunc("DELETE /api/recordings/{id}", a.apiDeleteRecording)
 	m.HandleFunc("GET /api/recordings/{id}/stream", a.apiRecordingStream)
 	m.HandleFunc("PUT /api/recordings/{id}/progress", a.apiProgress)
+	m.HandleFunc("GET /api/rules", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, a.rules.list()) })
+	m.HandleFunc("POST /api/rules", a.apiAddRule)
+	m.HandleFunc("DELETE /api/rules/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if !a.removeRule(r.PathValue("id")) {
+			fail(w, 404, "no such rule")
+			return
+		}
+		writeJSON(w, map[string]string{"status": "removed"})
+	})
+	m.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, recentEvents(50)) })
+	m.HandleFunc("GET /api/settings", func(w http.ResponseWriter, r *http.Request) {
+		a.mu.RLock()
+		defer a.mu.RUnlock()
+		writeJSON(w, map[string]int{"padBeforeSec": a.settings.PadBeforeSec, "padAfterSec": a.settings.PadAfterSec})
+	})
+	m.HandleFunc("PUT /api/settings", a.apiSettings)
 	m.HandleFunc("GET /api/sources", a.apiSources)
 	m.HandleFunc("POST /api/sources", a.apiAddSource)
 	m.HandleFunc("DELETE /api/sources/{id}", a.apiDeleteSource)
@@ -109,10 +124,11 @@ func (a *App) apiStatus(w http.ResponseWriter, r *http.Request) {
 			recording++
 		}
 	}
+	free, total := diskSpace(a.recDir)
 	writeJSON(w, map[string]any{
 		"name": "Live TV Home DVR", "version": version, "uptimeSec": int64(time.Since(a.started).Seconds()),
 		"channels": channels, "recordingNow": recording, "sources": sources, "streams": leases,
-		"diskFreeBytes": diskFree(a.recDir), "time": time.Now().Unix(),
+		"diskFreeBytes": free, "diskTotalBytes": total, "time": time.Now().Unix(),
 	})
 }
 
@@ -205,6 +221,9 @@ func (a *App) apiDeleteRecording(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]string{"status": "stopping"})
 		return
 	}
+	if rec.Status == "scheduled" && rec.RuleID != "" {
+		a.rules.skip(rec.ChannelID, rec.Start) // so the series rule doesn't schedule it again
+	}
 	if r.URL.Query().Get("deleteFile") == "1" && rec.File != "" {
 		path := filepath.Join(a.recDir, rec.File)
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
@@ -237,6 +256,72 @@ func (a *App) apiRecordingStream(w http.ResponseWriter, r *http.Request) {
 	st, _ := f.Stat()
 	w.Header().Set("Content-Type", "video/mp2t")
 	http.ServeContent(w, r, filepath.Base(rec.File), st.ModTime(), f)
+}
+
+// POST /api/rules {"channelId", "start", "mode": "new"|"all", "anyChannel": bool} records the
+// series of the show on at that time: "new" = new episodes only, "all" = every episode not
+// recorded yet. Answers with the rule and how many recordings it scheduled.
+func (a *App) apiAddRule(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ChannelID  string `json:"channelId"`
+		Start      int64  `json:"start"`
+		Mode       string `json:"mode"`
+		AnyChannel bool   `json:"anyChannel"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
+		fail(w, 400, "send JSON: {\"channelId\": ..., \"start\": unix seconds, \"mode\": \"new\" or \"all\"}")
+		return
+	}
+	rule, err := a.addRule(req.ChannelID, req.Start, req.Mode, req.AnyChannel)
+	if err != nil {
+		fail(w, 400, err.Error())
+		return
+	}
+	n := a.applyRules()
+	a.tick()
+	writeJSON(w, map[string]any{"rule": rule, "scheduled": n})
+}
+
+// PUT /api/settings {"padBeforeSec", "padAfterSec"}: how early recordings start and how late they
+// run (0 to 30 minutes each). Applies to recordings scheduled from now on, and to ones already
+// scheduled that haven't started.
+func (a *App) apiSettings(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		PadBefore *int `json:"padBeforeSec"`
+		PadAfter  *int `json:"padAfterSec"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<12)).Decode(&req); err != nil {
+		fail(w, 400, "send JSON: {\"padBeforeSec\": n, \"padAfterSec\": n}")
+		return
+	}
+	ok := func(p *int) bool { return p == nil || (*p >= 0 && *p <= 1800) }
+	if !ok(req.PadBefore) || !ok(req.PadAfter) {
+		fail(w, 400, "padding must be between 0 and 30 minutes")
+		return
+	}
+	a.mu.Lock()
+	if req.PadBefore != nil {
+		a.settings.PadBeforeSec = *req.PadBefore
+	}
+	if req.PadAfter != nil {
+		a.settings.PadAfterSec = *req.PadAfter
+	}
+	before, after := a.settings.PadBeforeSec, a.settings.PadAfterSec
+	a.mu.Unlock()
+	if err := a.saveSettings(); err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
+	a.recs.mu.Lock()
+	for _, x := range a.recs.items {
+		if x.Status == "scheduled" {
+			x.PadBefore, x.PadAfter = before, after
+		}
+	}
+	a.recs.mu.Unlock()
+	a.recs.save()
+	ev("RULE", "recordings now start %d s early and run %d s late", before, after)
+	writeJSON(w, map[string]int{"padBeforeSec": before, "padAfterSec": after})
 }
 
 // PUT /api/recordings/{id}/progress {"position": seconds, "watched": bool}
@@ -344,22 +429,22 @@ func (a *App) live(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := contextWithCancel(r)
 	defer cancel()
-	lease := a.tuners.acquire(ch.Source, "live", ch.Number+" "+ch.Name+" · "+clientName(r), cancel)
+	lease := a.tuners.acquire(ch.Source, "live", ch.Number+" "+ch.Name, clientName(r), cancel)
 	if lease == nil {
 		http.Error(w, "All tuners are busy recording", http.StatusServiceUnavailable)
 		return
 	}
 	defer a.tuners.release(lease)
-	log.Printf("Live: %s %s for %s", ch.Number, ch.Name, clientName(r))
+	ev("LIVE", "%s %s → %s", ch.Number, ch.Name, clientName(r))
 	w.Header().Set("Content-Type", "video/mp2t")
 	w.Header().Set("Cache-Control", "no-store")
 	fw := flushWriter{w: w}
 	if f, ok := w.(http.Flusher); ok {
 		fw.f = f
 	}
-	err := copyStream(ctx, ch.Upstream, fw, nil)
+	err := copyStream(ctx, ch.Upstream, fw, lease.add)
 	if err != nil && r.Context().Err() == nil {
-		log.Printf("Live: %s ended (%v)", ch.Number, err)
+		ev("LIVE", "%s ended (%v)", ch.Number, err)
 	}
 }
 

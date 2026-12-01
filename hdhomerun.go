@@ -170,7 +170,7 @@ func (a *App) addFoundTuners(ctx context.Context) {
 			a.settings.Sources = append(a.settings.Sources, Source{
 				ID: "hdhr-" + d.DeviceID, Kind: "hdhomerun", Name: name + " " + d.DeviceID, URL: d.BaseURL, Device: d.DeviceID,
 			})
-			log.Printf("Found %s %s at %s · added as a source", name, d.DeviceID, d.BaseURL)
+			ev("GUIDE", "found %s %s at %s · added as a source", name, d.DeviceID, d.BaseURL)
 			changed = true
 		}
 	}

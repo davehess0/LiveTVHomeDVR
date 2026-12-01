@@ -4,22 +4,26 @@ A small DVR server for HDHomeRun tuners and IPTV playlists, built to run in Dock
 
 It's one Go program with no outside libraries. It uses about 20–50 MB of memory, and the image runs on Intel/AMD, 64-bit ARM and 32-bit ARM. That covers most NAS boxes and the Raspberry Pi.
 
-> **Early version (0.1).** Recording, live TV and the guide work and have been tested against a real HDHomeRun. It hasn't been run on many NAS models yet. If something doesn't work on yours, please [open an issue](https://github.com/davehess0/LiveTVHomeDVR/issues) with the container's log.
+> **Early version (0.2).** Recording, live TV and the guide work and have been tested against a real HDHomeRun. It hasn't been run on many NAS models yet. If something doesn't work on yours, please [open an issue](https://github.com/davehess0/LiveTVHomeDVR/issues) with the container's log.
 
 ## What it does
 
 - **Sources:** HDHomeRun tuners, found automatically or added by address, with HDHomeRun's free 24-hour guide. Also IPTV playlists (M3U, including Xtream `get.php` links) with XMLTV guides, plain or `.gz`.
-- **Recording:** pick a show in the guide on the web page, or use the API. Recordings start 1 minute early and run 3 minutes late. If the stream drops, the recording picks up again and notes the gap.
+- **Recording:** click a show in the guide and choose:
+  - **Record this episode:** just that airing.
+  - **Record new episodes:** every first airing of the show from now on.
+  - **Record every episode I don't have:** any airing of an episode you haven't recorded yet, reruns included. Episodes are told apart by season and episode number, or by episode title. One you recorded and later deleted still counts as recorded.
+  - Series can follow the show on any channel or stay on one. Cancelling one airing of a series doesn't bring it back.
+- **Start and end times:** recordings start 1 minute early and run 3 minutes late, because guide times are often a little off. Change both under **Sources → Recording times**; 0 and 0 stops exactly at the guide's times. If the stream drops, the recording picks up again and notes the gap.
 - **File names Plex and Jellyfin understand:** `Show/Show - S02E05 - Episode (2026-11-30 2000).ts`, so your recordings folder can also be a library in either.
 - **Shared tuners:** every stream goes through the server, so recordings and TVs never fight over tuners. Recordings come first: when one needs a tuner and they're all busy, the most recent live viewer gives one up.
 - **Live TV:** watch any channel through the server.
 - **Works with IPTV players:** `/channels.m3u` and `/xmltv.xml` give any IPTV player (TiviMate, Kodi's IPTV Simple Client, Live TV Home) the server's channels with the guide.
 - **Recordings play with seeking** and remember where you stopped, even while they're still recording.
-- **A web page** on port 8866: the guide (click a show to record it), recordings and sources.
+- **A web page** on port 8866: what's recording now, each tuner's status (recording, or which TV is watching, with its data rate), storage, a 3-hour guide, an event log, what's coming up, recordings, series and sources.
 
 **Coming next:**
 - A DVR source in Live TV Home: a Record button in the Full Guide, a Recordings row, resume.
-- Series recordings.
 - One tuner shared by everyone watching the same channel.
 - Commercial skip.
 
@@ -103,7 +107,7 @@ Settings and the recordings list are kept in `/config`, so they survive updates.
 | `DVR_RECORDINGS` | `/recordings` | Where recordings are saved |
 | `DVR_DNS` | (system) | `host:53`, a DNS server to use on systems without `/etc/resolv.conf` |
 
-`/config/settings.json` also holds `padBeforeSec` and `padAfterSec` (60 and 180): how long recordings run before and after the show.
+Recording start and end padding is set on the web page (**Sources → Recording times**) and kept in `/config/settings.json`. Series are kept in `/config/rules.json`.
 
 ## Troubleshooting
 
@@ -125,6 +129,11 @@ Settings and the recordings list are kept in `/config`, so they survive updates.
 | `DELETE /api/recordings/<id>` | Cancel, stop (what was recorded is kept), or remove. `?deleteFile=1` also deletes the file. |
 | `GET /api/recordings/<id>/stream` | The recording, with seeking |
 | `PUT /api/recordings/<id>/progress` `{"position", "watched"}` | Save where playback stopped |
+| `GET /api/rules` | Series |
+| `POST /api/rules` `{"channelId", "start", "mode", "anyChannel"}` | Record the series of the show on at that time. `mode`: `new` (new episodes) or `all` (every episode not recorded yet). |
+| `DELETE /api/rules/<id>` | Remove a series and the recordings it scheduled that haven't started |
+| `GET /api/settings`, `PUT /api/settings` `{"padBeforeSec", "padAfterSec"}` | How early recordings start and how late they run (0–1800 s) |
+| `GET /api/events` | The event log, newest first |
 | `GET /api/sources`, `POST /api/sources`, `DELETE /api/sources/<id>` | Sources |
 | `POST /api/refresh` | Reload channels and guides now (they reload every 2 hours on their own) |
 | `GET /live/<channel id>` | A live channel's stream |

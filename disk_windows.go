@@ -7,17 +7,17 @@ import (
 	"unsafe"
 )
 
-// diskFree is the free space where recordings go, in bytes (-1 if unknown).
-func diskFree(path string) int64 {
+// diskSpace is the free and total space where recordings go, in bytes (-1 if unknown).
+func diskSpace(path string) (free, total int64) {
 	p, err := syscall.UTF16PtrFromString(path)
 	if err != nil {
-		return -1
+		return -1, -1
 	}
-	var free uint64
+	var f, t uint64
 	proc := syscall.NewLazyDLL("kernel32.dll").NewProc("GetDiskFreeSpaceExW")
-	r, _, _ := proc.Call(uintptr(unsafe.Pointer(p)), uintptr(unsafe.Pointer(&free)), 0, 0)
+	r, _, _ := proc.Call(uintptr(unsafe.Pointer(p)), uintptr(unsafe.Pointer(&f)), uintptr(unsafe.Pointer(&t)), 0)
 	if r == 0 {
-		return -1
+		return -1, -1
 	}
-	return int64(free)
+	return int64(f), int64(t)
 }

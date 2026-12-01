@@ -107,7 +107,7 @@ func (a *App) reload(ctx context.Context) {
 		limits[s.ID] = tuners
 		if err != nil {
 			st.Error = err.Error()
-			log.Printf("%s: %v", s.Name, err)
+			ev("WARN", "%s: %v", s.Name, err)
 		}
 		if err != nil && len(got) == 0 {
 			// Keep what this source had last time, so a short outage doesn't empty the channel list.
@@ -135,7 +135,7 @@ func (a *App) reload(ctx context.Context) {
 			st.Channels++
 		}
 		st.LoadedAt = time.Now().Unix()
-		log.Printf("%s: %d channels, %d guide entries", s.Name, st.Channels, st.Airings)
+		ev("GUIDE", "%s · %d channels, %d listings", s.Name, st.Channels, st.Airings)
 	}
 	sort.SliceStable(chans, func(i, j int) bool { return numberLess(chans[i].Number, chans[j].Number) })
 
@@ -148,6 +148,7 @@ func (a *App) reload(ctx context.Context) {
 	a.mu.Unlock()
 	a.tuners.setLimits(limits)
 	log.Printf("Loaded %d channels from %d sources in %.1f s", len(chans), len(sources), time.Since(t0).Seconds())
+	a.applyRules() // a new guide can hold new episodes for series rules
 }
 
 // numberLess orders "4.1" < "4.10" < "5.1" < "1003": by each dotted part as a number.
