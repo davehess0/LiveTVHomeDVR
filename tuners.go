@@ -59,6 +59,13 @@ func (t *Tuners) acquire(src, kind, channel, label string, cancel func()) *Lease
 	return l
 }
 
+// update changes what a tuner is shown doing (and whether it's a recording's tuner).
+func (t *Tuners) update(l *Lease, kind, label string) {
+	t.mu.Lock()
+	l.Kind, l.Label = kind, label
+	t.mu.Unlock()
+}
+
 // add counts bytes read on this tuner (for its data rate on the status page).
 func (l *Lease) add(n int64) { l.read.Add(n) }
 

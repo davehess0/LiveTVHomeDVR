@@ -1,0 +1,331 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// After a recording finishes, one at a time in the background (ffmpeg, if the image has it):
+//   1. Find the commercial breaks, so players can offer to skip them.
+//   2. Optionally convert it to H.264, which is about a third the size of broadcast MPEG-2, using the
+//      NAS's Intel graphics (VA-API) or the processor.
+
+var postQueue = make(chan string, 4096)
+
+// ffmpegPath is ffmpeg's location ("" if this install has none).
+func ffmpegPath() string {
+	if p := os.Getenv("DVR_FFMPEG"); p != "" {
+		return p
+	}
+	p, _ := exec.LookPath("ffmpeg")
+	return p
+}
+
+func (a *App) queuePost(id string) {
+	select {
+	case postQueue <- id:
+	default:
+	}
+}
+
+// postLoop works through the queue; at start it picks up recordings that still need doing.
+func (a *App) postLoop(ctx context.Context) {
+	if ffmpegPath() == "" {
+		ev("WARN", "ffmpeg isn't installed here: no commercial detection or conversion")
+		return
+	}
+	for _, r := range a.recs.all() {
+		if r.Status == "done" && a.needsPost(r) {
+			a.queuePost(r.ID)
+		}
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case id := <-postQueue:
+			a.postProcess(ctx, id)
+		}
+	}
+}
+
+func (a *App) needsPost(r Recording) bool {
+	a.mu.RLock()
+	detect, convert := a.settings.DetectCommercials, a.settings.Convert
+	a.mu.RUnlock()
+	return (detect && !r.CommercialsChecked) || (convert != "" && convert != "off" && !r.Converted)
+}
+
+func (a *App) postProcess(ctx context.Context, id string) {
+	r, ok := a.recs.get(id)
+	if !ok || r.Status != "done" || r.File == "" || !a.needsPost(r) {
+		return
+	}
+	path := filepath.Join(a.recDir, r.File)
+	ff := ffmpegPath()
+	a.mu.RLock()
+	detect, convert := a.settings.DetectCommercials, a.settings.Convert
+	a.mu.RUnlock()
+
+	if detect && !r.CommercialsChecked {
+		a.recs.update(id, func(x *Recording) { x.Post = "Finding commercials" })
+		t0 := time.Now()
+		breaks, err := detectCommercials(ctx, ff, path)
+		if ctx.Err() != nil {
+			return
+		}
+		a.recs.update(id, func(x *Recording) {
+			x.Post, x.CommercialsChecked, x.Commercials = "", true, breaks
+		})
+		if err != nil {
+			ev("WARN", "%s: couldn't look for commercials (%v)", r.Title, err)
+		} else {
+			ev("DONE", "%s %s · %d commercial breaks found in %s", r.Title, r.Episode, len(breaks), time.Since(t0).Round(time.Second))
+		}
+		a.recs.save()
+	}
+
+	if convert != "" && convert != "off" && !r.Converted {
+		a.recs.update(id, func(x *Recording) { x.Post = "Converting to H.264" })
+		t0 := time.Now()
+		before := fileSize(path)
+		err := convertH264(ctx, ff, path, convert, func(pct int) {
+			a.recs.update(id, func(x *Recording) { x.Post = fmt.Sprintf("Converting to H.264 · %d%%", pct) })
+		})
+		if ctx.Err() != nil {
+			return
+		}
+		a.recs.update(id, func(x *Recording) {
+			x.Post = ""
+			if err == nil {
+				x.Converted = true
+				x.Bytes = fileSize(path)
+			}
+		})
+		if err != nil {
+			ev("WARN", "%s: conversion to H.264 failed (%v) · the original is kept", r.Title, err)
+		} else {
+			ev("DONE", "%s %s converted to H.264 · %.1f GB → %.1f GB in %s", r.Title, r.Episode,
+				float64(before)/1e9, float64(fileSize(path))/1e9, time.Since(t0).Round(time.Second))
+		}
+		a.recs.save()
+	}
+}
+
+func fileSize(p string) int64 {
+	st, err := os.Stat(p)
+	if err != nil {
+		return 0
+	}
+	return st.Size()
+}
+
+// lowPriority runs ffmpeg niced where nice exists, so recording and live TV come first.
+func lowPriority(ctx context.Context, ff string, args ...string) *exec.Cmd {
+	if n, err := exec.LookPath("nice"); err == nil {
+		return exec.CommandContext(ctx, n, append([]string{"-n", "15", ff}, args...)...)
+	}
+	return exec.CommandContext(ctx, ff, args...)
+}
+
+// ---- commercials ----
+
+var (
+	blackRe   = regexp.MustCompile(`black_start:\s*([\d.]+)\s+black_end:\s*([\d.]+)`)
+	silStart  = regexp.MustCompile(`silence_start:\s*(-?[\d.]+)`)
+	silEnd    = regexp.MustCompile(`silence_end:\s*([\d.]+)`)
+	spotSizes = []float64{10, 15, 20, 30, 45, 60, 90, 120}
+)
+
+// detectCommercials finds commercial breaks the way broadcast TV marks them: each ad starts and
+// ends on a moment of black picture and silence, and ads run standard lengths (15, 30, 60 s…).
+// A run of such moments spaced at ad lengths, a minute or more in all, is a break.
+// Returns [start, end] pairs in seconds from the start of the file.
+func detectCommercials(ctx context.Context, ff, path string) ([][2]float64, error) {
+	cmd := lowPriority(ctx, ff, "-hide_banner", "-nostdin", "-nostats", "-i", path,
+		"-map", "0:v:0", "-map", "0:a:0?", "-vf", "scale=320:-2,blackdetect=d=0.1:pix_th=0.12",
+		"-af", "silencedetect=noise=-45dB:d=0.12", "-f", "null", "-")
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	var blacks, silences [][2]float64
+	open := math.NaN() // start of the silence being read
+	sc := bufio.NewScanner(stderr)
+	sc.Buffer(make([]byte, 64<<10), 1<<20)
+	for sc.Scan() {
+		line := sc.Text()
+		if m := blackRe.FindStringSubmatch(line); m != nil {
+			s, _ := strconv.ParseFloat(m[1], 64)
+			e, _ := strconv.ParseFloat(m[2], 64)
+			blacks = append(blacks, [2]float64{s, e})
+		}
+		if m := silStart.FindStringSubmatch(line); m != nil {
+			open, _ = strconv.ParseFloat(m[1], 64)
+		}
+		if m := silEnd.FindStringSubmatch(line); m != nil && !math.IsNaN(open) {
+			e, _ := strconv.ParseFloat(m[1], 64)
+			silences = append(silences, [2]float64{math.Max(open, 0), e})
+			open = math.NaN()
+		}
+	}
+	if err := cmd.Wait(); err != nil && ctx.Err() == nil && len(blacks) == 0 {
+		return nil, fmt.Errorf("ffmpeg: %v", err)
+	}
+	return findBreaks(blacks, silences), nil
+}
+
+// findBreaks turns black and silent moments into commercial breaks (see detectCommercials).
+func findBreaks(blacks, silences [][2]float64) [][2]float64 {
+	// Moments that are both black and silent.
+	var points []float64
+	for _, b := range blacks {
+		for _, s := range silences {
+			if s[0] <= b[1]+0.3 && s[1] >= b[0]-0.3 {
+				p := (b[0] + b[1]) / 2
+				if len(points) == 0 || p-points[len(points)-1] > 1 {
+					points = append(points, p)
+				}
+				break
+			}
+		}
+	}
+	sort.Float64s(points)
+	isSpot := func(g float64) bool {
+		for _, s := range spotSizes {
+			if math.Abs(g-s) <= 1.5 {
+				return true
+			}
+		}
+		return false
+	}
+	var out [][2]float64
+	for i := 0; i+1 < len(points); {
+		if !isSpot(points[i+1] - points[i]) {
+			i++
+			continue
+		}
+		j := i + 1
+		for j+1 < len(points) && isSpot(points[j+1]-points[j]) {
+			j++
+		}
+		if points[j]-points[i] >= 50 { // a break is two or more ads; one lone gap could be the show
+			if n := len(out); n > 0 && points[i]-out[n-1][1] < 10 {
+				out[n-1][1] = points[j]
+			} else {
+				out = append(out, [2]float64{points[i], points[j]})
+			}
+		}
+		i = j
+	}
+	return out
+}
+
+// ---- converting to H.264 ----
+
+var outTimeRe = regexp.MustCompile(`out_time_us=(\d+)`)
+var durationRe = regexp.MustCompile(`Duration:\s*(\d+):(\d+):([\d.]+)`)
+
+// convertH264 re-encodes a recording to H.264 in place (audio copied as is). mode "gpu": the Intel
+// graphics through VA-API (the container needs /dev/dri); "cpu": the processor (x264, slower).
+// The original is replaced only once the new file is complete.
+func convertH264(ctx context.Context, ff, path, mode string, progress func(int)) error {
+	out := path + ".h264.tmp"
+	defer os.Remove(out)
+	var args []string
+	switch mode {
+	case "gpu":
+		dev := "/dev/dri/renderD128"
+		if _, err := os.Stat(dev); err != nil {
+			return errors.New("no Intel graphics device: add /dev/dri to the container (see README), or use the processor")
+		}
+		args = []string{"-hide_banner", "-nostdin", "-y", "-hwaccel", "vaapi", "-hwaccel_device", dev,
+			"-hwaccel_output_format", "vaapi", "-i", path, "-map", "0:v:0", "-map", "0:a?",
+			"-vf", "deinterlace_vaapi=auto=1", "-c:v", "h264_vaapi", "-qp", "23",
+			"-c:a", "copy", "-f", "mpegts", "-progress", "pipe:1", out}
+	default:
+		args = []string{"-hide_banner", "-nostdin", "-y", "-i", path, "-map", "0:v:0", "-map", "0:a?",
+			"-vf", "yadif=deint=interlaced", "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
+			"-c:a", "copy", "-f", "mpegts", "-progress", "pipe:1", out}
+	}
+	cmd := lowPriority(ctx, ff, args...)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	var errText strings.Builder
+	cmd.Stderr = &limitedWriter{b: &errText, max: 8 << 10}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	total := mediaDuration(ctx, ff, path)
+	sc := bufio.NewScanner(stdout)
+	last := -1
+	for sc.Scan() {
+		if m := outTimeRe.FindStringSubmatch(sc.Text()); m != nil && total > 0 {
+			us, _ := strconv.ParseFloat(m[1], 64)
+			if pct := int(us / 1e6 / total * 100); pct != last && pct >= 0 && pct <= 100 {
+				last = pct
+				progress(pct)
+			}
+		}
+	}
+	if err := cmd.Wait(); err != nil {
+		msg := strings.TrimSpace(errText.String())
+		if i := strings.LastIndex(msg, "\n"); i >= 0 {
+			msg = msg[i+1:]
+		}
+		return fmt.Errorf("ffmpeg: %v · %s", err, msg)
+	}
+	if n := fileSize(out); n == 0 || n < fileSize(path)/50 {
+		return errors.New("ffmpeg made an almost empty file")
+	}
+	return os.Rename(out, path)
+}
+
+// mediaDuration is a file's length in seconds, from ffmpeg's description of it (0 if unknown).
+func mediaDuration(ctx context.Context, ff, path string) float64 {
+	b, _ := exec.CommandContext(ctx, ff, "-hide_banner", "-nostdin", "-i", path).CombinedOutput()
+	m := durationRe.FindStringSubmatch(string(b))
+	if m == nil {
+		return 0
+	}
+	h, _ := strconv.ParseFloat(m[1], 64)
+	mi, _ := strconv.ParseFloat(m[2], 64)
+	s, _ := strconv.ParseFloat(m[3], 64)
+	return h*3600 + mi*60 + s
+}
+
+type limitedWriter struct {
+	b   *strings.Builder
+	max int
+}
+
+func (l *limitedWriter) Write(p []byte) (int, error) {
+	if l.b.Len() > l.max {
+		s := l.b.String()
+		l.b.Reset()
+		l.b.WriteString(s[len(s)/2:])
+	}
+	l.b.Write(p)
+	return len(p), nil
+}
+
+func deviceExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
+}

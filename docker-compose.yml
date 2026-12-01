@@ -14,4 +14,7 @@ services:
     volumes:
       - ./config:/config
       - ./recordings:/recordings   # on a NAS, point this at a shared folder
+    # Optional: lets "Convert recordings to H.264" use Intel graphics (Synology Plus, UGREEN…).
+    # devices:
+    #   - /dev/dri:/dev/dri
     restart: unless-stopped

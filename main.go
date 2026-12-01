@@ -98,6 +98,7 @@ func main() {
 
 	go a.refreshLoop(ctx)
 	go a.schedulerLoop(ctx)
+	go a.postLoop(ctx)
 
 	srv := &http.Server{Addr: listen, Handler: a.routes(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {

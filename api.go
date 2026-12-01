@@ -35,6 +35,20 @@ func (a *App) routes() http.Handler {
 	m.HandleFunc("PUT /api/recordings/{id}/progress", a.apiProgress)
 	m.HandleFunc("GET /api/rules", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, a.rules.list()) })
 	m.HandleFunc("POST /api/rules", a.apiAddRule)
+	m.HandleFunc("PUT /api/rules/{id}", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			KeepLast int `json:"keepLast"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<12)).Decode(&req); err != nil || req.KeepLast < 0 {
+			fail(w, 400, "send JSON: {\"keepLast\": n} (0 = keep all)")
+			return
+		}
+		if !a.setKeepLast(r.PathValue("id"), req.KeepLast) {
+			fail(w, 404, "no such rule")
+			return
+		}
+		writeJSON(w, map[string]string{"status": "saved"})
+	})
 	m.HandleFunc("DELETE /api/rules/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if !a.removeRule(r.PathValue("id")) {
 			fail(w, 404, "no such rule")
@@ -46,7 +60,9 @@ func (a *App) routes() http.Handler {
 	m.HandleFunc("GET /api/settings", func(w http.ResponseWriter, r *http.Request) {
 		a.mu.RLock()
 		defer a.mu.RUnlock()
-		writeJSON(w, map[string]int{"padBeforeSec": a.settings.PadBeforeSec, "padAfterSec": a.settings.PadAfterSec})
+		writeJSON(w, map[string]any{"padBeforeSec": a.settings.PadBeforeSec, "padAfterSec": a.settings.PadAfterSec, "minFreeGB": a.settings.MinFreeGB,
+			"detectCommercials": a.settings.DetectCommercials, "convert": a.settings.Convert, "ffmpeg": ffmpegPath() != "",
+			"gpu": deviceExists("/dev/dri/renderD128")})
 	})
 	m.HandleFunc("PUT /api/settings", a.apiSettings)
 	m.HandleFunc("GET /api/sources", a.apiSources)
@@ -226,17 +242,16 @@ func (a *App) apiDeleteRecording(w http.ResponseWriter, r *http.Request) {
 	if rec.Status == "scheduled" && rec.RuleID != "" {
 		a.rules.skip(rec.ChannelID, rec.Start) // so the series rule doesn't schedule it again
 	}
-	if r.URL.Query().Get("deleteFile") == "1" && rec.File != "" {
-		path := filepath.Join(a.recDir, rec.File)
-		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+	if r.URL.Query().Get("deleteFile") == "1" {
+		if err := a.deleteRecording(id); err != nil {
 			fail(w, 500, "couldn't delete the file: "+err.Error())
 			return
 		}
-		_ = os.Remove(filepath.Dir(path)) // the show's folder, if that was its last episode
+	} else {
+		a.recs.mu.Lock()
+		delete(a.recs.items, id)
+		a.recs.mu.Unlock()
 	}
-	a.recs.mu.Lock()
-	delete(a.recs.items, id)
-	a.recs.mu.Unlock()
 	a.recs.save()
 	writeJSON(w, map[string]string{"status": "removed"})
 }
@@ -289,8 +304,11 @@ func (a *App) apiAddRule(w http.ResponseWriter, r *http.Request) {
 // scheduled that haven't started.
 func (a *App) apiSettings(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		PadBefore *int `json:"padBeforeSec"`
-		PadAfter  *int `json:"padAfterSec"`
+		PadBefore *int    `json:"padBeforeSec"`
+		PadAfter  *int    `json:"padAfterSec"`
+		MinFree   *int    `json:"minFreeGB"`
+		Detect    *bool   `json:"detectCommercials"`
+		Convert   *string `json:"convert"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<12)).Decode(&req); err != nil {
 		fail(w, 400, "send JSON: {\"padBeforeSec\": n, \"padAfterSec\": n}")
@@ -301,12 +319,25 @@ func (a *App) apiSettings(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "padding must be between 0 and 30 minutes")
 		return
 	}
+	if req.MinFree != nil && (*req.MinFree < 0 || *req.MinFree > 100000) {
+		fail(w, 400, "free space must be between 0 and 100000 GB")
+		return
+	}
 	a.mu.Lock()
 	if req.PadBefore != nil {
 		a.settings.PadBeforeSec = *req.PadBefore
 	}
 	if req.PadAfter != nil {
 		a.settings.PadAfterSec = *req.PadAfter
+	}
+	if req.MinFree != nil {
+		a.settings.MinFreeGB = *req.MinFree
+	}
+	if req.Detect != nil {
+		a.settings.DetectCommercials = *req.Detect
+	}
+	if req.Convert != nil && (*req.Convert == "off" || *req.Convert == "gpu" || *req.Convert == "cpu") {
+		a.settings.Convert = *req.Convert
 	}
 	before, after := a.settings.PadBeforeSec, a.settings.PadAfterSec
 	a.mu.Unlock()
@@ -323,7 +354,18 @@ func (a *App) apiSettings(w http.ResponseWriter, r *http.Request) {
 	a.recs.mu.Unlock()
 	a.recs.save()
 	ev("RULE", "recordings now start %d s early and run %d s late", before, after)
-	writeJSON(w, map[string]int{"padBeforeSec": before, "padAfterSec": after})
+	go a.cleanup()
+	a.mu.RLock()
+	minFree := a.settings.MinFreeGB
+	a.mu.RUnlock()
+	if req.Detect != nil || req.Convert != nil { // recordings that the new choice applies to
+		for _, x := range a.recs.all() {
+			if x.Status == "done" && a.needsPost(x) {
+				a.queuePost(x.ID)
+			}
+		}
+	}
+	writeJSON(w, map[string]int{"padBeforeSec": before, "padAfterSec": after, "minFreeGB": minFree})
 }
 
 // PUT /api/recordings/{id}/progress {"position": seconds, "watched": bool}
@@ -497,22 +539,26 @@ func (a *App) live(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "No such channel", 404)
 		return
 	}
-	ctx, cancel := contextWithCancel(r)
-	defer cancel()
-	lease := a.tuners.acquire(ch.Source, "live", ch.Number+" "+ch.Name, clientName(r), cancel)
-	if lease == nil {
+	// Everyone on this channel shares one tuner (see share.go).
+	s, h, err := a.join(ch, "live", clientName(r))
+	if err != nil {
 		http.Error(w, "All tuners are busy recording", http.StatusServiceUnavailable)
 		return
 	}
-	defer a.tuners.release(lease)
+	defer h.leave(s)
 	ev("LIVE", "%s %s → %s", ch.Number, ch.Name, clientName(r))
 	w.Header().Set("Content-Type", "video/mp2t")
 	w.Header().Set("Cache-Control", "no-store")
-	fw := flushWriter{w: w}
-	if f, ok := w.(http.Flusher); ok {
-		fw.f = f
-	}
-	err := copyStream(ctx, ch.Upstream, fw, lease.add)
+	fl, _ := w.(http.Flusher)
+	err = drain(r.Context(), s, h, func(b []byte) error {
+		if _, err := w.Write(b); err != nil {
+			return err
+		}
+		if fl != nil {
+			fl.Flush()
+		}
+		return nil
+	})
 	if err != nil && r.Context().Err() == nil {
 		ev("LIVE", "%s ended (%v)", ch.Number, err)
 	}

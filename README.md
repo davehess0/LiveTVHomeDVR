@@ -4,7 +4,7 @@ A small DVR server for HDHomeRun tuners and IPTV playlists, built to run in Dock
 
 It's one Go program with no outside libraries. It uses about 20–50 MB of memory, and the image runs on Intel/AMD, 64-bit ARM and 32-bit ARM. That covers most NAS boxes and the Raspberry Pi.
 
-> **Early version (0.3.1).** Recording, live TV and the guide work and have been tested against a real HDHomeRun. It hasn't been run on many NAS models yet. If something doesn't work on yours, please [open an issue](https://github.com/davehess0/LiveTVHomeDVR/issues) with the container's log.
+> **Early version (0.4).** Recording, live TV and the guide work and have been tested against a real HDHomeRun. It hasn't been run on many NAS models yet. If something doesn't work on yours, please [open an issue](https://github.com/davehess0/LiveTVHomeDVR/issues) with the container's log.
 
 ## What it does
 
@@ -16,16 +16,17 @@ It's one Go program with no outside libraries. It uses about 20–50 MB of memor
   - Series can follow the show on any channel or stay on one. Cancelling one airing of a series doesn't bring it back.
 - **Start and end times:** recordings start 1 minute early and run 3 minutes late, because guide times are often a little off. Change both under **Sources → Recording times**; 0 and 0 stops exactly at the guide's times. If the stream drops, the recording picks up again and notes the gap.
 - **File names Plex and Jellyfin understand:** `Show/Show - S02E05 - Episode (2026-11-30 2000).ts`, so your recordings folder can also be a library in either.
-- **Shared tuners:** every stream goes through the server, so recordings and TVs never fight over tuners. Recordings come first: when one needs a tuner and they're all busy, the most recent live viewer gives one up.
+- **Shared tuners:** every stream goes through the server, so recordings and TVs never fight over tuners. Everyone watching or recording the same channel shares one tuner. Recordings come first: when one needs a tuner and they're all busy, the TVs on the most recently opened channel give theirs up.
+- **IPTV over HLS** (Pluto and most providers): players get the provider's playlist to stream directly, and recordings join its segments into one file.
+- **Commercial breaks:** after each recording, the server finds the breaks (each ad starts and ends on a moment of black and silence, and ads run standard lengths). Live TV Home then shows *Commercial · OK to skip* during a break. It's a simple method, so it misses some breaks and can mark a scene that isn't one; it never skips anything by itself.
+- **Smaller files (optional):** convert recordings to H.264, about a third the size of broadcast MPEG-2, using the NAS's Intel graphics or the processor. The original is replaced only once the copy is complete. Captions carried in the broadcast are lost in the conversion.
+- **Disk space:** keep at least a set amount free (20 GB by default): when space runs low, the oldest recordings you've watched are deleted. Unwatched recordings never are. Each series can also keep only its newest 1, 3, 5, 10 or 20 episodes.
 - **Live TV:** watch any channel through the server.
 - **Works with IPTV players:** `/channels.m3u` and `/xmltv.xml` give any IPTV player (TiviMate, Kodi's IPTV Simple Client, Live TV Home) the server's channels with the guide.
 - **Recordings play with seeking** and remember where you stopped, even while they're still recording.
-- **A web page** on port 8866: what's recording now, each tuner's status (recording, or which TV is watching, with its data rate), storage, a 3-hour guide, an event log, what's coming up, recordings, series and sources.
+- **A web page** on port 8866 (with the version number at the top): what's recording now, each tuner's status (recording, or which TV is watching, with its data rate), storage, a 3-hour guide, an event log, what's coming up, recordings, series and sources.
 
-**Coming next:**
-- A DVR source in Live TV Home: a Record button in the Full Guide, a Recordings row, resume.
-- One tuner shared by everyone watching the same channel.
-- Commercial skip.
+**Works with Live TV Home** (1.10 and later): live TV through the DVR, a Record button in the Full Guide, a Recordings row with resume, and (1.11) skipping commercial breaks.
 
 ## Quick start (any machine with Docker)
 
@@ -82,6 +83,27 @@ services:
 Use the compose file above, or the `docker run` command in [Quick start](#quick-start-any-machine-with-docker). Keep host networking, and map `/config` and `/recordings` to folders on your storage.
 
 **Disk space:** HD channels from an antenna use about 6–8 GB per hour of recording.
+
+## Converting recordings with the NAS's graphics
+
+*Sources → Recording times → Convert recordings to H.264 → Using the NAS's Intel graphics* needs the graphics device in the container. Add this to the compose file under `dvr:` and rebuild:
+
+```yaml
+    devices:
+      - /dev/dri:/dev/dri
+```
+
+This works on Intel-based NAS boxes (Synology Plus models like the DS224+, UGREEN NASync, most Unraid and home servers). ARM boxes and Raspberry Pis can use *the processor* instead, which is slow: expect a recording to take longer to convert than it ran.
+
+## Watching away from home
+
+Don't open the DVR's port on your router. Use [Tailscale](https://tailscale.com) (free for personal use), which links your devices privately without exposing anything:
+
+1. Install Tailscale on the NAS (Synology: Package Center → *Tailscale*) and sign in.
+2. Install it on the phone, tablet or TV you'll watch on, with the same account.
+3. Use the NAS's Tailscale address (shown in the Tailscale app, like `100.101.102.103`) instead of its home address: the web page at `http://100.101.102.103:8866`, or in Live TV Home, Settings → DVR server → enter that address.
+
+Recordings converted to H.264 need roughly 3–6 Mb/s, which most connections handle. Live antenna channels are sent as broadcast (8–19 Mb/s), so watching them away from home needs a fast connection at both ends. Setting `DVR_API_KEY` adds a password on top.
 
 ## Use it with Live TV Home
 

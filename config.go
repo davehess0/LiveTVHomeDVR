@@ -28,10 +28,16 @@ type Settings struct {
 	PadAfterSec  int `json:"padAfterSec"`
 	// Look for HDHomeRun tuners on the network and add them as sources.
 	AutoHDHomeRun bool `json:"autoHdhomerun"`
+	// Keep at least this much space free (GB) by deleting the oldest watched recordings (0 = off).
+	MinFreeGB int `json:"minFreeGB"`
+	// After recording: find commercial breaks; convert to H.264 ("off", "gpu" = Intel graphics,
+	// "cpu" = the processor).
+	DetectCommercials bool   `json:"detectCommercials"`
+	Convert           string `json:"convert"`
 }
 
 func defaultSettings() Settings {
-	return Settings{PadBeforeSec: 60, PadAfterSec: 180, AutoHDHomeRun: true}
+	return Settings{PadBeforeSec: 60, PadAfterSec: 180, AutoHDHomeRun: true, MinFreeGB: 20, DetectCommercials: true, Convert: "off"}
 }
 
 // saveJSON writes a file in one step (write a temporary file, then rename), so a power cut never

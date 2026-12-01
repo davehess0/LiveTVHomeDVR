@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/binary"
 	"hash/crc32"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -149,5 +150,22 @@ func TestCategories(t *testing.T) {
 		if got[i] != want[i] {
 			t.Errorf("category %d = %+v, want %+v", i, got[i], want[i])
 		}
+	}
+}
+
+func TestFindBreaks(t *testing.T) {
+	// Black + silent moments: a show scene change at 40 s (silent but not black: ignored), then a
+	// break of four 30-second ads from 300 s, a lone black+silent moment at 700 s, and two 15-second
+	// ads from 1000 s (30 s in all: too short to count as a break).
+	at := func(t float64) [2]float64 { return [2]float64{t, t + 0.4} }
+	var blacks, silences [][2]float64
+	for _, p := range []float64{300, 330, 360, 390, 420, 700, 1000, 1015, 1030} {
+		blacks = append(blacks, at(p))
+		silences = append(silences, at(p+0.1))
+	}
+	silences = append(silences, at(40))
+	got := findBreaks(blacks, silences)
+	if len(got) != 1 || math.Abs(got[0][0]-300.2) > 0.5 || math.Abs(got[0][1]-420.2) > 0.5 {
+		t.Errorf("breaks = %v, want one from 300 to 420 s", got)
 	}
 }

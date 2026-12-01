@@ -1,7 +1,9 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -122,4 +124,44 @@ func TestSeriesRules(t *testing.T) {
 			t.Errorf("still scheduled: %v", got)
 		}
 	})
+}
+
+func TestKeepNewestEpisodes(t *testing.T) {
+	a := testApp(t, nil)
+	rule := Rule{ID: "r1", Title: "Wings", Mode: "all", KeepLast: 2}
+	a.rules.data.Rules = []Rule{rule}
+	for i, ep := range []string{"S01E01", "S01E02", "S01E03", "S01E04"} {
+		file := "Wings/" + ep + ".ts"
+		path := filepath.Join(a.recDir, file)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("video"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		a.recs.items[ep] = &Recording{ID: ep, Title: "Wings", Episode: ep, RuleID: "r1", Status: "done", File: file, Start: int64(1000 + i)}
+	}
+	a.recs.items["other"] = &Recording{ID: "other", Title: "News", Status: "done", Start: 1}
+	a.cleanup()
+	var left []string
+	for _, r := range a.recs.all() {
+		left = append(left, r.ID)
+	}
+	if strings.Join(left, ",") != "other,S01E03,S01E04" {
+		t.Errorf("left %v, want the two newest episodes and the unrelated recording", left)
+	}
+	if _, err := os.Stat(filepath.Join(a.recDir, "Wings/S01E01.ts")); !os.IsNotExist(err) {
+		t.Error("the oldest episode's file is still there")
+	}
+}
+
+func TestWatchedEnough(t *testing.T) {
+	r := Recording{Start: 0, End: 1800, PadBefore: 60, PadAfter: 180} // 34 minutes in all
+	if r.watchedEnough() {
+		t.Error("unplayed counts as watched")
+	}
+	r.Position = 1900
+	if !r.watchedEnough() {
+		t.Error("played past 90% doesn't count as watched")
+	}
 }

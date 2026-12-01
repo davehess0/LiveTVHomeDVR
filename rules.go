@@ -20,6 +20,7 @@ type Rule struct {
 	ChannelNumber string `json:"channelNumber,omitempty"`
 	ChannelName   string `json:"channelName,omitempty"`
 	Created       int64  `json:"created"`
+	KeepLast      int    `json:"keepLast,omitempty"` // keep only the newest N recorded episodes (0 = all)
 }
 
 // RuleStore keeps the rules, plus what's been recorded before (so "episodes I don't have" still
@@ -159,6 +160,24 @@ func (a *App) addRule(channelID string, start int64, mode string, anyChannel boo
 	}
 	ev("RULE", "record %s · %s · on %s", r.Title, map[string]string{"new": "new episodes", "all": "every episode not recorded yet"}[mode], where)
 	return r, nil
+}
+
+// setKeepLast changes how many recorded episodes a series keeps (0 = all).
+func (a *App) setKeepLast(id string, n int) bool {
+	a.rules.mu.Lock()
+	found := false
+	for i := range a.rules.data.Rules {
+		if a.rules.data.Rules[i].ID == id {
+			a.rules.data.Rules[i].KeepLast = n
+			found = true
+		}
+	}
+	a.rules.mu.Unlock()
+	if found {
+		a.rules.save()
+		a.cleanup()
+	}
+	return found
 }
 
 // removeRule deletes a rule and the recordings it scheduled that haven't started.

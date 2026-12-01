@@ -38,6 +38,12 @@ type Recording struct {
 	PadBefore     int      `json:"padBefore"` // seconds recorded before and after it
 	PadAfter      int      `json:"padAfter"`
 	RuleID        string   `json:"ruleId,omitempty"` // the series rule that scheduled it
+	// After recording (post.go): commercial breaks as [start, end] seconds into the file, and
+	// whether it's been converted to H.264. Post says what's being done to it right now.
+	Commercials        [][2]float64 `json:"commercials,omitempty"`
+	CommercialsChecked bool         `json:"commercialsChecked,omitempty"`
+	Converted          bool         `json:"converted,omitempty"`
+	Post               string       `json:"post,omitempty"`
 
 	Status string `json:"status"` // scheduled · recording · done · failed
 	Error  string `json:"error,omitempty"`
@@ -193,8 +199,13 @@ func (a *App) schedulerLoop(ctx context.Context) {
 	t := time.NewTicker(5 * time.Second)
 	defer t.Stop()
 	lastSave := time.Now()
+	lastClean := time.Time{}
 	for {
 		a.tick()
+		if time.Since(lastClean) > time.Minute {
+			a.cleanup()
+			lastClean = time.Now()
+		}
 		if a.recs.isDirty() && time.Since(lastSave) > 15*time.Second {
 			a.recs.save()
 			lastSave = time.Now()
@@ -291,8 +302,9 @@ func (a *App) record(ctx context.Context, r Recording) {
 			sleepCtx(ctx, 15*time.Second)
 			continue
 		}
-		lease := a.tuners.acquire(ch.Source, "record", ch.Number+" "+ch.Name, strings.TrimSpace(r.Title+" "+r.Episode), nil)
-		if lease == nil {
+		// On the channel's shared stream: a TV already watching it costs no extra tuner.
+		s, h, jerr := a.join(ch, "record", strings.TrimSpace(r.Title+" "+r.Episode))
+		if jerr != nil {
 			if a.tuners.preemptLive(ch.Source) {
 				note("took a tuner from a TV that was watching live")
 				sleepCtx(ctx, time.Second)
@@ -306,8 +318,11 @@ func (a *App) record(ctx context.Context, r Recording) {
 			a.recs.update(r.ID, func(x *Recording) { x.Gaps++ })
 		}
 		started = true
-		err := copyStream(ctx, ch.Upstream, f, func(n int64) {
-			lease.add(n)
+		err := drain(ctx, s, h, func(b []byte) error {
+			if _, err := f.Write(b); err != nil {
+				return err
+			}
+			n := int64(len(b))
 			a.recs.update(r.ID, func(x *Recording) {
 				x.Bytes += n
 				if x.Error != "" {
@@ -315,8 +330,12 @@ func (a *App) record(ctx context.Context, r Recording) {
 				}
 			})
 			problem = ""
+			return nil
 		})
-		a.tuners.release(lease)
+		h.leave(s)
+		if err == nil {
+			err = errors.New("stopped")
+		}
 		if ctx.Err() != nil {
 			break
 		}
@@ -343,6 +362,8 @@ func (a *App) record(ctx context.Context, r Recording) {
 	got, _ := a.recs.get(r.ID)
 	if got.Status == "done" { // "episodes I don't have" now counts this one, even if it's deleted later
 		a.rules.remember(episodeKey(got.Title, got.Episode, got.EpisodeTitle))
+		defer a.cleanup() // a series that keeps only its newest episodes
+		a.queuePost(got.ID)
 	}
 	kind := "DONE"
 	if got.Status != "done" {
