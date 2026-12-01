@@ -69,11 +69,11 @@ nav.tabs button[aria-selected="true"] { background: rgba(255,255,255,.16); color
 /* The guide scrolls inside its panel, so the times stay at the top and the channels at the left. */
 .gscroll { overflow: auto; max-height: max(320px, calc(100dvh - 150px)); border-radius: 14px; }
 .grid { min-width: 860px; }
-.ruler, .grow { display: grid; grid-template-columns: 158px 1fr; }
+.ruler, .grow { display: grid; grid-template-columns: 172px 1fr; }
 .ruler { position: sticky; top: 0; z-index: 3; background: var(--solid); padding-bottom: 6px; }
 .ruler > div:first-child, .chname { position: sticky; left: 0; background: var(--solid); }
 .ruler > div:first-child { z-index: 4; }
-.chname { z-index: 2; padding-right: 8px; }
+.chname { z-index: 2; padding: 0 8px 0 14px; }
 .ruler .times { position: relative; height: 20px; }
 .ruler .times span { position: absolute; font-size: 12px; }
 .grow > .chname { padding-top: 8px; }
@@ -112,6 +112,10 @@ nav.tabs button[aria-selected="true"] { background: rgba(255,255,255,.16); color
 #player .bar { display: flex; align-items: center; gap: 12px; padding: max(12px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) 12px max(16px, env(safe-area-inset-left));
   background: rgba(16,19,26,.92); }
 #player .bar b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#pspin { position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; margin: -64px 0 0 -22px; border-radius: 50%;
+  border: 3px solid rgba(255,255,255,.18); border-top-color: #fff; animation: spin .9s linear infinite; pointer-events: none; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { #pspin { animation-duration: 2.4s; } }
 #pstatus { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); text-align: center; color: var(--dim); max-width: 80%; pointer-events: none; }
 .watchlink { border: 0; background: none; padding: 0; font: inherit; font-size: 12px; font-weight: 600; color: #c4d1ee; cursor: pointer; }
 .watchlink:hover { color: #fff; text-decoration: underline; }
@@ -128,7 +132,7 @@ code { font-family: inherit; font-size: 13px; word-break: break-all; color: #d6d
 #toast { position: fixed; left: 50%; bottom: max(20px, env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 30; border-radius: 999px; padding: 10px 18px; background: rgba(30,34,46,.9); border: 1px solid var(--edge); }
 [hidden] { display: none !important; }
 @media (prefers-reduced-motion: no-preference) { .air, .btn, nav.tabs button { transition: background .15s; } }
-@media (max-width: 640px) { .ruler, .grow { grid-template-columns: 118px 1fr; } .chname .src { display: none; } .grid { min-width: 760px; } }
+@media (max-width: 640px) { .ruler, .grow { grid-template-columns: 128px 1fr; } .chname .src { display: none; } .grid { min-width: 760px; } }
 @media (max-width: 640px) { #clock { margin-left: 0; } header.top { border-radius: 26px; } }
 </style>
 </head>
@@ -278,7 +282,8 @@ code { font-family: inherit; font-size: 13px; word-break: break-all; color: #d6d
 <div id="player" role="dialog" aria-modal="true" aria-labelledby="ptitle" hidden>
   <div class="bar"><b id="ptitle"></b><button class="btn" id="pclose" type="button">Close</button></div>
   <video id="pvideo" playsinline autoplay></video>
-  <div id="pstatus"></div>
+  <div id="pspin" role="progressbar" aria-label="Loading" hidden></div>
+  <div id="pstatus" aria-live="polite"></div>
 </div>
 <div id="toast" hidden></div>
 
@@ -534,33 +539,47 @@ async function openPlayer(body, title, rec) {
   closeMenu();
   const v = $('#pvideo');
   $('#ptitle').textContent = title;
+  spin(true);
   $('#pstatus').textContent = body.channelId ? 'Tuning… (converting for the browser can take a few seconds)' : 'Starting…';
   $('#player').hidden = false;
   v.controls = false; // until it plays, so the status text isn't covered
   try {
     const x = await api('/api/watch', {method: 'POST', body});
     play = {id: x.id, rec, start: body.start || 0, hls: null};
-    v.onplaying = () => { $('#pstatus').textContent = ''; v.controls = true; };
-    if (v.canPlayType('application/vnd.apple.mpegurl')) {
-      v.src = x.url;
-    } else {
-      await loadHls();
-      if (!Hls.isSupported()) throw new Error("This browser can't play the stream");
+    v.onplaying = () => { spin(false); $('#pstatus').textContent = ''; v.controls = true; };
+    v.onwaiting = () => { if (play && v.controls) spin(true); }; // buffering after it started
+    // hls.js wherever it runs (Chrome and Edge now also claim to play HLS themselves, but their own
+    // players fail on some streams); the browser's own player only where hls.js can't (iPhone).
+    try { await loadHls(); } catch (e) {}
+    let recovered = 0;
+    if (window.Hls && Hls.isSupported()) {
       play.hls = new Hls({manifestLoadingMaxRetry: 6, manifestLoadingRetryDelay: 1000, liveSyncDurationCount: 3});
-      play.hls.on(Hls.Events.ERROR, (e, d) => { if (d.fatal) whyStopped(d.details); });
+      play.hls.on(Hls.Events.ERROR, (e, d) => {
+        if (!d.fatal) return;
+        // A decoding hiccup (often where a channel switches to an ad): try to carry on, twice.
+        if (d.type === Hls.ErrorTypes.MEDIA_ERROR && recovered++ < 2) { play.hls.recoverMediaError(); return; }
+        whyStopped(d.details + (d.error?.message ? ' (' + d.error.message + ')' : ''));
+      });
       play.hls.loadSource(x.url);
       play.hls.attachMedia(v);
-    }
-    v.onerror = () => whyStopped('the browser couldn\'t play it');
+    } else if (v.canPlayType('application/vnd.apple.mpegurl')) {
+      v.src = x.url;
+    } else throw new Error("This browser can't play the stream");
+    v.onerror = () => {
+      if (play?.hls && recovered++ < 2) { play.hls.recoverMediaError(); return; }
+      whyStopped(mediaError(v));
+    };
     const p = play;
     v.play().catch(e => {
       if (play !== p || e.name !== 'NotAllowedError') return;
       v.controls = true; // the browser wants a tap before it plays sound
+      spin(false);
       $('#pstatus').textContent = 'Tap ▶ to start.';
     });
     watchdog(p, body.channelId ? 'Tuning' : 'Starting');
-  } catch (e) { $('#pstatus').textContent = e.message; }
+  } catch (e) { spin(false); $('#pstatus').textContent = e.message; }
 }
+function spin(on) { $('#pspin').hidden = !on; }
 // While it starts: say how long it's been, and stop waiting as soon as the DVR says it failed.
 async function watchdog(p, what) {
   const v = $('#pvideo'), t0 = Date.now();
@@ -574,17 +593,26 @@ async function watchdog(p, what) {
     if ($('#pstatus').textContent.startsWith(what)) $('#pstatus').textContent = what + '… ' + Math.round((Date.now() - t0) / 1000) + ' s';
   }
 }
-// Playback failed: show the DVR's own reason (ffmpeg's message) rather than the browser's code.
+function mediaError(v) {
+  const e = v.error, kinds = {1: 'stopped', 2: 'network error', 3: "couldn't decode the video", 4: 'format not supported'};
+  return 'the browser couldn\'t play it' + (e ? ' (' + (kinds[e.code] || 'error ' + e.code) + (e.message ? ': ' + e.message : '') + ')' : '');
+}
+// Playback failed: show the DVR's own reason (ffmpeg's message) if it has one; otherwise the
+// browser's, which also goes into the DVR's event log.
 async function whyStopped(code) {
   if (!play) return;
+  const p = play;
   let why = '';
-  try { const s = await api('/api/watch/' + play.id); if (!s.running) why = s.error; } catch (e) {}
-  $('#pstatus').textContent = 'Playback stopped: ' + (why || code) + '. Close and try again.';
+  try { const s = await api('/api/watch/' + p.id); if (!s.running) why = s.error; } catch (e) {}
+  if (!why) api('/api/watch/' + p.id + '/report', {method: 'POST', body: {error: code, browser: navigator.userAgent}}).catch(() => {});
+  if (play === p) spin(false);
+  if (play === p) $('#pstatus').textContent = 'Playback stopped: ' + (why || code) + '. Close and try again.';
 }
 async function closePlayer() {
   const v = $('#pvideo');
   const p = play;
   play = null;
+  spin(false);
   $('#player').hidden = true;
   if (p) {
     if (p.rec && v.currentTime > 5) { // where you stopped, so Live TV Home and the page can resume

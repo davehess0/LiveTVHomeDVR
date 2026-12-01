@@ -33,6 +33,7 @@ type watchSession struct {
 	mu       sync.Mutex
 	lastUsed time.Time
 	failure  string
+	what     string // "4.1 WDAF-DT (converted to H.264)", for the event log
 }
 
 var watching = struct {
@@ -119,7 +120,8 @@ func (a *App) apiWatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, cancel := context.WithCancel(a.ctx)
-	s := &watchSession{id: id, dir: dir, cancel: cancel, done: make(chan struct{}), lastUsed: time.Now()}
+	mode := map[bool]string{true: "sound converted", false: "converted to H.264"}[in.h264]
+	s := &watchSession{id: id, dir: dir, cancel: cancel, done: make(chan struct{}), lastUsed: time.Now(), what: what + " (" + mode + ")"}
 	watching.m[id] = s
 	watching.Unlock()
 
@@ -127,7 +129,7 @@ func (a *App) apiWatch(w http.ResponseWriter, r *http.Request) {
 	gpu := a.settings.Convert == "gpu" && deviceExists("/dev/dri/renderD128")
 	a.mu.RUnlock()
 	go s.run(ctx, ff, in, gpu)
-	ev("LIVE", "%s → browser (%s)", what, map[bool]string{true: "sound converted", false: "converted to H.264"}[in.h264])
+	ev("LIVE", "%s → browser (%s)", what, mode)
 	writeJSON(w, map[string]string{"id": id, "url": "/watch/" + id + "/index.m3u8"})
 }
 
@@ -346,6 +348,32 @@ func (a *App) apiWatchStatus(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeJSON(w, map[string]any{"running": true})
 	}
+}
+
+// apiWatchReport: POST /api/watch/{id}/report {"error"}: the browser couldn't play a session that
+// the DVR made fine. Into the event log, with what was playing and how it was converted.
+func (a *App) apiWatchReport(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Error   string `json:"error"`
+		Browser string `json:"browser"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<12)).Decode(&req)
+	watching.Lock()
+	s := watching.m[r.PathValue("id")]
+	watching.Unlock()
+	what := "a stream"
+	if s != nil {
+		what = s.what
+	}
+	clip := func(t string, n int) string {
+		t = strings.TrimSpace(t)
+		if len(t) > n {
+			t = t[:n] + "…"
+		}
+		return t
+	}
+	ev("WARN", "web player couldn't play %s: %s [%s]", what, clip(req.Error, 300), clip(req.Browser, 120))
+	writeJSON(w, map[string]string{"status": "noted"})
 }
 
 // apiStopWatch: DELETE /api/watch/{id}, when the page closes its player.

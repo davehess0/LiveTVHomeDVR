@@ -83,3 +83,39 @@ func TestOneTunerPerChannel(t *testing.T) {
 		t.Errorf("the tuner wasn't freed: %+v", l)
 	}
 }
+
+// Someone joining just as the last viewer leaves (the web player does this right after its format
+// check) gets the channel afresh, not the tail of the closing stream.
+func TestJoinRightAfterLeave(t *testing.T) {
+	var open int32
+	srv := fakeTuner(&open)
+	defer srv.Close()
+	a := testApp(t, nil)
+	a.ctx = context.Background()
+	a.tuners.setLimits(map[string]int{"src": 1})
+	ch := &Channel{ID: "c1", Number: "4.1", Name: "Fox", Source: "src", Upstream: srv.URL}
+	for i := 0; i < 5; i++ {
+		s1, h1, err := a.join(ch, "live", "probe")
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-s1.c
+		h1.leave(s1)
+		s2, h2, err := a.join(ch, "live", "web player")
+		if err != nil {
+			t.Fatalf("round %d: %v", i, err)
+		}
+		if h2 == h1 {
+			t.Fatalf("round %d: joined the closing stream", i)
+		}
+		select {
+		case _, ok := <-s2.c:
+			if !ok {
+				t.Fatalf("round %d: the stream closed at once", i)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("round %d: nothing arrived", i)
+		}
+		h2.leave(s2)
+	}
+}

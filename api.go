@@ -60,6 +60,7 @@ func (a *App) routes() http.Handler {
 	m.HandleFunc("POST /api/watch", a.apiWatch)
 	m.HandleFunc("DELETE /api/watch/{id}", a.apiStopWatch)
 	m.HandleFunc("GET /api/watch/{id}", a.apiWatchStatus)
+	m.HandleFunc("POST /api/watch/{id}/report", a.apiWatchReport)
 	m.HandleFunc("GET /watch/{id}/{file}", a.serveWatch)
 	m.HandleFunc("GET /api/status", a.apiStatus)
 	m.HandleFunc("GET /api/channels", a.apiChannels)

@@ -16,8 +16,10 @@ import (
 type hub struct {
 	ch     *Channel
 	lease  *Lease
+	ctx    context.Context // ends when the hub is closing
 	cancel context.CancelFunc
 	tuners *Tuners
+	done   chan struct{} // closed once the tuner is let go
 
 	mu   sync.Mutex
 	subs map[*sub]bool
@@ -45,29 +47,50 @@ var errNoTuner = errors.New("no tuner free")
 func (a *App) join(ch *Channel, kind, label string) (*sub, *hub, error) {
 	hubs.Lock()
 	defer hubs.Unlock()
-	h := hubs.m[ch.ID]
-	if h == nil {
-		ctx, cancel := context.WithCancel(a.ctx)
-		lease := a.tuners.acquire(ch.Source, kind, ch.Number+" "+ch.Name, label, cancel)
-		if lease == nil {
-			cancel()
-			return nil, nil, errNoTuner
+	for {
+		h := hubs.m[ch.ID]
+		// A hub whose last viewer just left is closing: joining it would get the tail of its stream
+		// (or nothing). Wait for it to let its tuner go, then open the channel afresh.
+		if h != nil && h.ctx.Err() != nil {
+			hubs.Unlock()
+			select {
+			case <-h.done:
+			case <-time.After(10 * time.Second):
+			}
+			hubs.Lock()
+			if hubs.m[ch.ID] == h {
+				delete(hubs.m, ch.ID) // still winding down after 10 s: leave it to finish on its own
+			}
+			continue
 		}
-		h = &hub{ch: ch, lease: lease, cancel: cancel, tuners: a.tuners, subs: map[*sub]bool{}}
-		hubs.m[ch.ID] = h
-		go h.run(ctx)
+		if h == nil {
+			ctx, cancel := context.WithCancel(a.ctx)
+			lease := a.tuners.acquire(ch.Source, kind, ch.Number+" "+ch.Name, label, cancel)
+			if lease == nil {
+				cancel()
+				return nil, nil, errNoTuner
+			}
+			h = &hub{ch: ch, lease: lease, ctx: ctx, cancel: cancel, tuners: a.tuners, subs: map[*sub]bool{}, done: make(chan struct{})}
+			hubs.m[ch.ID] = h
+			go h.run(ctx)
+		}
+		s := &sub{c: make(chan []byte, 2048), kind: kind, label: label}
+		h.mu.Lock()
+		if h.ctx.Err() != nil { // it started closing just now (its last viewer left): wait for it
+			h.mu.Unlock()
+			continue
+		}
+		h.subs[s] = true
+		h.mu.Unlock()
+		h.relabel()
+		return s, h, nil
 	}
-	s := &sub{c: make(chan []byte, 2048), kind: kind, label: label}
-	h.mu.Lock()
-	h.subs[s] = true
-	h.mu.Unlock()
-	h.relabel()
-	return s, h, nil
 }
 
 // run reads the channel until the last one leaves (or the stream fails) and hands every chunk to
 // everyone on it.
 func (h *hub) run(ctx context.Context) {
+	defer close(h.done)
 	err := copyStream(ctx, h.ch.Upstream, h, h.lease.add)
 	hubs.Lock()
 	if hubs.m[h.ch.ID] == h {
@@ -109,9 +132,11 @@ func (h *hub) Write(p []byte) (int, error) {
 		}
 	}
 	empty := len(h.subs) == 0
+	if empty {
+		h.cancel() // under the lock, so join sees it closing rather than joining it
+	}
 	h.mu.Unlock()
 	if empty {
-		h.cancel()
 		return len(p), errNobody
 	}
 	return len(p), nil
@@ -125,9 +150,11 @@ func (h *hub) leave(s *sub) {
 		close(s.c)
 	}
 	empty := len(h.subs) == 0
-	h.mu.Unlock()
 	if empty {
 		h.cancel()
+	}
+	h.mu.Unlock()
+	if empty {
 		return
 	}
 	h.relabel()
