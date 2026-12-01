@@ -50,6 +50,7 @@ All of these use the same compose file. Change `TZ` to [your time zone](https://
 services:
   dvr:
     image: ghcr.io/davehess0/livetvhomedvr:latest
+    pull_policy: always              # each Build or redeploy downloads the newest version
     container_name: livetvhomedvr
     network_mode: host
     environment:
@@ -90,8 +91,8 @@ The server's channels show up next to any tuner the launcher already reads direc
 
 ## Updating
 
-- **Synology:** in Container Manager → **Image**, select `livetvhomedvr` and choose **Update** when it's offered. Or stop the project and choose **Action → Build**, which downloads the newest image.
-- **UGREEN:** redeploy the project so it downloads the newest image.
+- **Synology:** Container Manager → **Project** → `livetvhomedvr` → **Action → Stop**, then **Action → Build**. This downloads the newest version only if the compose file has `pull_policy: always` (as above). Without it, Build reuses the copy already on the NAS. Add the line, or change `:latest` to the version you want (like `:0.2.0`).
+- **UGREEN:** redeploy the project. As with Synology, it needs `pull_policy: always` to download the newest version.
 - **Command line:** `docker compose pull && docker compose up -d`.
 
 Settings and the recordings list are kept in `/config`, so they survive updates.

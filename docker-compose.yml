@@ -3,6 +3,7 @@
 services:
   dvr:
     image: ghcr.io/davehess0/livetvhomedvr:latest
+    pull_policy: always          # each "up" or Build downloads the newest version
     container_name: livetvhomedvr
     # Host networking lets the server find HDHomeRun tuners (they answer a network broadcast).
     network_mode: host
