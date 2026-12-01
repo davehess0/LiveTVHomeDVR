@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -50,6 +51,8 @@ type watchInput struct {
 	live    bool
 	h264    bool
 	headers string
+	// fallback: an HLS channel's own playlist, read directly if the DVR's joined stream won't open
+	fallback string
 }
 
 // apiWatch: POST /api/watch {"channelId"} or {"recordingId", "start"} starts a session and answers
@@ -90,6 +93,9 @@ func (a *App) apiWatch(w http.ResponseWriter, r *http.Request) {
 		}
 		if !strings.HasPrefix(ch.Source, "hdhr") && !strings.HasPrefix(ch.Source, "hdhomerun") {
 			in.h264 = probeH264(r.Context(), ff, in.url, in.headers) // IPTV: usually H.264, but not always
+		}
+		if ch.HLS {
+			in.fallback = ch.Upstream
 		}
 	case req.RecordingID != "":
 		rec, ok := a.recs.get(req.RecordingID)
@@ -172,7 +178,7 @@ const vaapiSEI = "timing+recovery_point"
 
 // watchArgs builds the ffmpeg command for a session.
 func watchArgs(in watchInput, dir string, gpu bool) []string {
-	args := []string{"-hide_banner", "-nostdin", "-loglevel", "error"}
+	args := []string{"-hide_banner", "-nostdin", "-nostats", "-loglevel", "level+info"}
 	if in.headers != "" {
 		args = append(args, "-headers", in.headers)
 	}
@@ -209,15 +215,107 @@ func watchArgs(in watchInput, dir string, gpu bool) []string {
 
 func (s *watchSession) run(ctx context.Context, ff string, in watchInput, gpu bool) {
 	defer close(s.done)
+	msg, started := s.runOnce(ctx, ff, in, gpu)
+	if msg != "" && !started && in.fallback != "" && ctx.Err() == nil {
+		// The DVR's joined stream wouldn't open: read the provider's playlist directly instead.
+		ev("LIVE", "browser: trying the provider's own playlist (%s)", firstLine(msg))
+		_ = os.RemoveAll(s.dir)
+		_ = os.MkdirAll(s.dir, 0o755)
+		in.url, in.headers, in.fallback = in.fallback, "User-Agent: LiveTVHomeDVR/"+version+"\r\n", ""
+		msg, _ = s.runOnce(ctx, ff, in, gpu)
+	}
+	if msg != "" {
+		s.fail(msg)
+	}
+}
+
+func firstLine(s string) string {
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		s = s[:i]
+	}
+	if len(s) > 160 {
+		s = s[:160] + "…"
+	}
+	return s
+}
+
+// ffLog keeps the start of ffmpeg's output (what it found and how it's converting it) and its
+// latest lines (why it stopped).
+type ffLog struct {
+	mu   sync.Mutex
+	head strings.Builder
+	tail limitedWriter
+}
+
+func newFFLog() *ffLog {
+	l := &ffLog{}
+	l.tail.b = &strings.Builder{}
+	l.tail.max = 8 << 10
+	return l
+}
+
+func (l *ffLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.head.Len() < 16<<10 {
+		l.head.Write(p)
+	}
+	return l.tail.Write(p)
+}
+
+// errors: ffmpeg's error lines (it runs with "level+info", so each line says its level).
+func (l *ffLog) errors() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []string
+	for _, line := range strings.Split(l.tail.b.String(), "\n") {
+		if i := strings.Index(line, "[error] "); i >= 0 {
+			out = append(out, strings.TrimSpace(line[:i]+line[i+len("[error] "):]))
+		} else if i := strings.Index(line, "[fatal] "); i >= 0 {
+			out = append(out, strings.TrimSpace(line[:i]+line[i+len("[fatal] "):]))
+		}
+	}
+	return strings.Join(out, " ")
+}
+
+var streamLine = regexp.MustCompile(`Stream #0:\d+[^:]*: (Video|Audio): ([^,\s]+)`)
+var mapLine = regexp.MustCompile(`(?m)Stream #0:\d+ -> #0:\d+ \((.*)\)\s*$`)
+
+// found: "video h264, audio ac3 (ac3 → aac)" from what ffmpeg printed on starting.
+func (l *ffLog) found() string {
+	l.mu.Lock()
+	h := l.head.String()
+	l.mu.Unlock()
+	var parts []string
+	for _, m := range streamLine.FindAllStringSubmatch(h, 6) {
+		parts = append(parts, strings.ToLower(m[1])+" "+m[2])
+	}
+	var maps []string
+	for _, m := range mapLine.FindAllStringSubmatch(h, 4) {
+		maps = append(maps, strings.ReplaceAll(strings.ReplaceAll(m[1], " (native)", ""), " -> ", " → "))
+	}
+	out := strings.Join(parts, ", ")
+	if len(maps) > 0 {
+		out += " (" + strings.Join(maps, "; ") + ")"
+	}
+	if !strings.Contains(h, ": Audio: ") && strings.Contains(h, ": Video: ") {
+		out += "; no sound found"
+	}
+	return out
+}
+
+// runOnce runs ffmpeg once: msg says why it failed ("" if it didn't), started whether it got as far
+// as making video.
+func (s *watchSession) runOnce(ctx context.Context, ff string, in watchInput, gpu bool) (msg string, started bool) {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	cmd := exec.CommandContext(ctx, ff, watchArgs(in, s.dir, gpu)...)
-	var errText strings.Builder
-	cmd.Stderr = &limitedWriter{b: &errText, max: 4 << 10}
+	log := newFFLog()
+	cmd.Stderr = log
 	if err := cmd.Start(); err != nil {
-		s.fail(err.Error())
-		return
+		return err.Error(), false
 	}
+	var startedFlag atomic.Bool
 	// Nothing playable within 45 s: stop, and say so (rather than the page waiting forever).
 	stalled := make(chan struct{})
 	go func() {
@@ -229,6 +327,8 @@ func (s *watchSession) run(ctx context.Context, ff string, in watchInput, gpu bo
 			case <-time.After(time.Second):
 			}
 			if _, err := os.Stat(filepath.Join(s.dir, "index.m3u8")); err == nil {
+				startedFlag.Store(true)
+				ev("LIVE", "browser: %s", log.found())
 				return
 			}
 		}
@@ -239,20 +339,20 @@ func (s *watchSession) run(ctx context.Context, ff string, in watchInput, gpu bo
 	select {
 	case <-stalled:
 		msg := fmt.Sprintf("nothing arrived from the channel in %d seconds", int(startLimit/time.Second))
-		if t := strings.TrimSpace(errText.String()); t != "" {
+		if t := log.errors(); t != "" {
 			msg += ": " + t
 		}
-		s.fail(msg)
-		return
+		return msg, false
 	default:
 	}
 	if err != nil && ctx.Err() == nil {
-		msg := strings.TrimSpace(errText.String())
+		msg := log.errors()
 		if msg == "" {
 			msg = err.Error()
 		}
-		s.fail(msg)
+		return msg, startedFlag.Load()
 	}
+	return "", startedFlag.Load()
 }
 
 // startLimit: how long a session may take to make its first piece of video.

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -127,6 +128,38 @@ func fetchText(ctx context.Context, u string) (string, *url.URL, error) {
 	return string(b), resp.Request.URL, err
 }
 
+// tsStart finds where the MPEG-TS packets start in a segment: a sync byte (0x47) with more at
+// +188 and +376. -1: it isn't MPEG-TS (fMP4, or packed audio).
+func tsStart(b []byte) int {
+	for i := 0; i+376 < len(b) && i < 64<<10; i++ {
+		if b[i] == 0x47 && b[i+188] == 0x47 && b[i+376] == 0x47 {
+			return i
+		}
+	}
+	return -1
+}
+
+// copyMediaSegment writes one segment, leaving out anything ahead of its video. Some providers put
+// a fake image header (PNG, JPEG…) or ID3 tags in front; players that open each segment on its own
+// skip it, but in one joined stream it breaks the video ("Invalid data found"). skipped: the bytes
+// left out, or -1 if the segment isn't MPEG-TS (then it's written as it is).
+func copyMediaSegment(ctx context.Context, u string, w io.Writer) (n int64, skipped int, err error) {
+	var buf bytes.Buffer
+	if _, err = copySegment(ctx, u, &buf); err != nil && buf.Len() == 0 {
+		return 0, 0, err
+	}
+	b := buf.Bytes()
+	skipped = tsStart(b)
+	if skipped > 0 {
+		b = b[skipped:]
+	}
+	m, werr := w.Write(b)
+	if werr != nil {
+		return int64(m), skipped, werr
+	}
+	return int64(m), skipped, err
+}
+
 // copySegment writes one segment; returns the bytes written.
 func copySegment(ctx context.Context, u string, w io.Writer) (int64, error) {
 	c, cancel := context.WithTimeout(ctx, 60*time.Second)
@@ -179,6 +212,7 @@ func copyHLS(ctx context.Context, body string, base *url.URL, w io.Writer, onByt
 	}
 	initDone := ""
 	lastNew := time.Now()
+	told := false // the event log has been told what the segments look like
 	tw := &trackWriter{w: w}
 	for ctx.Err() == nil {
 		if p.initURI != "" && p.initURI != initDone {
@@ -198,7 +232,14 @@ func copyHLS(ctx context.Context, body string, base *url.URL, w io.Writer, onByt
 			if s.seq <= last {
 				continue
 			}
-			n, err := copySegment(ctx, s.uri, tw)
+			var skipped int
+			var n int64
+			var err error
+			if p.initURI != "" { // fMP4: the segments follow their init segment as they are
+				n, err = copySegment(ctx, s.uri, tw)
+			} else {
+				n, skipped, err = copyMediaSegment(ctx, s.uri, tw)
+			}
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -206,9 +247,20 @@ func copyHLS(ctx context.Context, body string, base *url.URL, w io.Writer, onByt
 				return tw.err // the viewer went away, or the disk is full
 			}
 			if err != nil && n == 0 {
-				n, _ = copySegment(ctx, s.uri, tw) // once more, then move on
+				n, skipped, _ = copyMediaSegment(ctx, s.uri, tw) // once more, then move on
 				if tw.err != nil {
 					return tw.err
+				}
+			}
+			if n > 0 && !told {
+				told = true
+				switch {
+				case p.initURI != "":
+					ev("HLS", "%s: fMP4 segments", hostOf(s.uri))
+				case skipped > 0:
+					ev("HLS", "%s: left out %d bytes ahead of the video in each segment", hostOf(s.uri), skipped)
+				case skipped < 0:
+					ev("WARN", "%s: the segments aren't MPEG-TS video", hostOf(s.uri))
 				}
 			}
 			last = s.seq
