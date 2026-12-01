@@ -42,12 +42,15 @@ func TestPosters(t *testing.T) {
 				map[string]any{"show": map[string]any{"name": "Home Improvement 2", "image": map[string]any{"original": srv.URL + "/wrong.jpg"}}},
 				map[string]any{"show": map[string]any{"name": "Home Improvement", "image": map[string]any{"original": srv.URL + "/hi.jpg"}}},
 			})
-		case r.URL.Path == "/search":
-			json.NewEncoder(w).Encode(map[string]any{"results": []any{
-				map[string]any{"trackName": "Creed III", "artworkUrl100": srv.URL + "/creed/100x100bb.jpg"},
-			}})
+		case r.URL.Path == "/api/rest_v1/page/summary/Creed_III_(film)":
+			http.NotFound(w, r)
+		case r.URL.Path == "/api/rest_v1/page/summary/Creed_III":
+			json.NewEncoder(w).Encode(map[string]any{"type": "standard", "title": "Creed III", "description": "2023 film by Michael B. Jordan",
+				"originalimage": map[string]any{"source": srv.URL + "/creed.jpg", "width": 250, "height": 370}})
+		case r.URL.Path == "/api/rest_v1/page/summary/Godzilla_(film)":
+			json.NewEncoder(w).Encode(map[string]any{"type": "disambiguation", "title": "Godzilla (disambiguation)"})
 		case strings.HasSuffix(r.URL.Path, ".jpg"):
-			if r.URL.Path == "/wrong.jpg" || r.URL.Path == "/creed/100x100bb.jpg" {
+			if r.URL.Path == "/wrong.jpg" {
 				t.Errorf("fetched %s", r.URL.Path)
 			}
 			w.Header().Set("Content-Type", "image/jpeg")
@@ -57,8 +60,8 @@ func TestPosters(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	defer func(s struct{ tvmaze, itunes string }) { posterSearch = s }(posterSearch)
-	posterSearch.tvmaze, posterSearch.itunes = srv.URL, srv.URL
+	defer func(s struct{ tvmaze, wikipedia string }) { posterSearch = s }(posterSearch)
+	posterSearch.tvmaze, posterSearch.wikipedia = srv.URL, srv.URL
 
 	a := testApp(t, nil)
 	add := func(id, title, file string, cats []string) Recording {
@@ -101,6 +104,11 @@ func TestPosters(t *testing.T) {
 		if !bytes.Equal(b, jpeg) {
 			t.Errorf("%s poster: HTTP %d, %d bytes", r.Title, pr.StatusCode, len(b))
 		}
+	}
+
+	// Several films by that name: no sure match, so no poster.
+	if src, _ := findPoster(context.Background(), "Godzilla", true); src != "" {
+		t.Errorf("Godzilla matched %s", src)
 	}
 
 	if err := a.deleteRecording("r1"); err != nil {

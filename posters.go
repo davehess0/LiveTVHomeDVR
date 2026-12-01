@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,8 +17,8 @@ import (
 )
 
 // Posters: the guide's pictures are often wide or square, which tall poster tiles crop badly. When
-// a show is recorded, the DVR looks up a real poster (TV series: TVmaze; movies: Apple's iTunes
-// search; both free, no account, sent only the title) and saves it as poster.jpg in the show's
+// a show is recorded, the DVR looks up a real poster (TV series: TVmaze; movies: Wikipedia; both
+// free, no account, sent only the title) and saves it as poster.jpg in the show's
 // folder, where Plex and Jellyfin find it too. The recordings list then points at it
 // (/api/recordings/{id}/poster), so Live TV Home and the web page show it. No sure match: the
 // guide's picture stays.
@@ -26,8 +27,29 @@ const posterFile = "poster.jpg"
 
 // posterSearch is where lookups go (tests point it at a fake).
 var posterSearch = struct {
-	tvmaze, itunes string
-}{"https://api.tvmaze.com", "https://itunes.apple.com"}
+	tvmaze, wikipedia string
+}{"https://api.tvmaze.com", "https://en.wikipedia.org"}
+
+// wikiAgent: Wikipedia asks automated clients to say who they are.
+var wikiAgent = "LiveTVHomeDVR/" + version + " (https://github.com/davehess0/LiveTVHomeDVR)"
+
+// getJSONAs is getJSON with a User-Agent of its own.
+func getJSONAs(ctx context.Context, u, agent string, v any) error {
+	req, err := http.NewRequestWithContext(ctx, "GET", u, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", agent)
+	resp, err := apiClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	return json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(v)
+}
 
 var posterMisses = struct {
 	sync.Mutex
@@ -119,19 +141,31 @@ func sameTitle(a, b string) bool {
 // must match exactly, ignoring case and punctuation).
 func findPoster(ctx context.Context, title string, movie bool) (string, error) {
 	if movie {
-		var res struct {
-			Results []struct {
-				TrackName     string `json:"trackName"`
-				ArtworkURL100 string `json:"artworkUrl100"`
-			} `json:"results"`
-		}
-		u := posterSearch.itunes + "/search?media=movie&entity=movie&limit=10&country=US&term=" + url.QueryEscape(title)
-		if err := getJSON(ctx, u, &res); err != nil {
-			return "", err
-		}
-		for _, m := range res.Results {
-			if sameTitle(m.TrackName, title) && m.ArtworkURL100 != "" {
-				return strings.Replace(m.ArtworkURL100, "100x100bb", "600x900bb", 1), nil
+		// Wikipedia's article on a film leads with its theatrical poster. "<title> (film)" first;
+		// a disambiguation page (several films by that name) is no sure match.
+		for _, page := range []string{title + " (film)", title} {
+			var p struct {
+				Type          string `json:"type"`
+				Title         string `json:"title"`
+				Description   string `json:"description"`
+				OriginalImage *struct {
+					Source        string `json:"source"`
+					Width, Height int
+				} `json:"originalimage"`
+			}
+			u := posterSearch.wikipedia + "/api/rest_v1/page/summary/" + url.PathEscape(strings.ReplaceAll(page, " ", "_"))
+			if err := getJSONAs(ctx, u, wikiAgent, &p); err != nil {
+				continue // no such page
+			}
+			name := strings.TrimSuffix(p.Title, " (film)")
+			if i := strings.Index(name, " ("); i > 0 && strings.HasSuffix(name, " film)") {
+				name = name[:i] // "A Star Is Born (2018 film)"
+			}
+			if p.Type != "standard" || !strings.Contains(strings.ToLower(p.Description), "film") || !sameTitle(name, title) {
+				continue
+			}
+			if im := p.OriginalImage; im != nil && im.Source != "" && im.Height > im.Width {
+				return im.Source, nil
 			}
 		}
 		return "", nil
@@ -165,7 +199,7 @@ func savePoster(ctx context.Context, src, path string) error {
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", "LiveTVHomeDVR/"+version)
+	req.Header.Set("User-Agent", wikiAgent)
 	resp, err := apiClient.Do(req)
 	if err != nil {
 		return err
@@ -203,9 +237,16 @@ func (a *App) apiPoster(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	w.Header().Set("Content-Type", "image/jpeg")
+	path := a.posterPath(rec)
+	// poster.jpg can hold a PNG (some posters are): say what it really is.
+	if f, err := os.Open(path); err == nil {
+		head := make([]byte, 512)
+		n, _ := f.Read(head)
+		f.Close()
+		w.Header().Set("Content-Type", http.DetectContentType(head[:n]))
+	}
 	w.Header().Set("Cache-Control", "max-age=86400")
-	http.ServeFile(w, r, a.posterPath(rec))
+	http.ServeFile(w, r, path)
 }
 
 // withPosters: the recordings list, with each recording that has a poster pointing at it (an

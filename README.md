@@ -245,7 +245,7 @@ Recording start and end padding is set on the web page (**Sources → Recording 
 
 ## Posters
 
-Guide pictures are often wide or square, so they crop badly on poster tiles. When a show is recorded, the DVR looks up a proper poster: TV series from [TVmaze](https://www.tvmaze.com), movies from Apple's iTunes search. Both are free and need no account, and only the show's title is sent. The poster is saved as `poster.jpg` in the show's folder, where Plex and Jellyfin use it too, and Live TV Home and the web page show it. If no title matches exactly, the guide's picture stays. Shows recorded before this get theirs once, a minute after the DVR starts.
+Guide pictures are often wide or square, so they crop badly on poster tiles. When a show is recorded, the DVR looks up a proper poster: TV series from [TVmaze](https://www.tvmaze.com), movies from Wikipedia (a film's article leads with its poster). Both are free and need no account, and only the show's title is sent. The poster is saved as `poster.jpg` in the show's folder, where Plex and Jellyfin use it too, and Live TV Home and the web page show it. If no title matches exactly, the guide's picture stays. Shows recorded before this get theirs once, a minute after the DVR starts.
 
 ## Error reports
 
