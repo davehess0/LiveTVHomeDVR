@@ -201,6 +201,12 @@ func categories(entries []m3uEntry, hidden map[string]bool) []Category {
 	return out
 }
 
+// isHLSAddress: a playlist link that ends in .m3u8 (most IPTV, Pluto…).
+func isHLSAddress(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && strings.HasSuffix(strings.ToLower(u.Path), ".m3u8")
+}
+
 // loadM3U reads an IPTV source: its channels (numbered so they don't clash with those in taken),
 // its guide, and its categories (all of them, including the ones left out).
 func loadM3U(ctx context.Context, s Source, taken map[string]bool) ([]*Channel, map[string][]Airing, []Category, error) {
@@ -249,7 +255,8 @@ func loadM3U(ctx context.Context, s Source, taken map[string]bool) ([]*Channel, 
 		c := &Channel{
 			ID: id, Number: num, Name: e.name, Logo: e.logo, Group: e.group,
 			Source: s.ID, SourceName: s.Name, Upstream: e.url,
-			HD: strings.Contains(strings.ToUpper(e.name), "HD"),
+			HD:  strings.Contains(strings.ToUpper(e.name), "HD"),
+			HLS: isHLSAddress(e.url),
 		}
 		if e.tvgID != "" {
 			c.guideKeys = append(c.guideKeys, "id:"+key(e.tvgID))

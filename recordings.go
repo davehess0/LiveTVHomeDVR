@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -422,11 +423,21 @@ func copyStream(ctx context.Context, upstream string, w io.Writer, onBytes func(
 		}
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
+	// An HLS playlist (most IPTV): follow it and write its segments one after another.
+	br := bufio.NewReaderSize(resp.Body, 64<<10)
+	head, _ := br.Peek(16)
+	if isHLS(resp.Request.URL, resp.Header.Get("Content-Type"), head) {
+		body, err := io.ReadAll(io.LimitReader(br, 4<<20))
+		if err != nil {
+			return err
+		}
+		return copyHLS(ctx, string(body), resp.Request.URL, w, onBytes)
+	}
 	stalled := time.AfterFunc(stallTimeout, cancel)
 	defer stalled.Stop()
 	buf := make([]byte, 188*1024) // whole MPEG-TS packets
 	for {
-		n, rerr := resp.Body.Read(buf)
+		n, rerr := br.Read(buf)
 		if n > 0 {
 			stalled.Reset(stallTimeout)
 			if _, werr := w.Write(buf[:n]); werr != nil {

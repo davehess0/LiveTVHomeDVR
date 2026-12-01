@@ -488,6 +488,10 @@ func (a *App) apiDeleteSource(w http.ResponseWriter, r *http.Request) {
 // GET /live/{id}: the channel's stream, through one of the server's tuners. A recording that needs
 // the tuner takes it back, which ends this stream.
 func (a *App) live(w http.ResponseWriter, r *http.Request) {
+	if id, ok := strings.CutSuffix(r.PathValue("id"), ".m3u8"); ok {
+		a.liveHLS(w, r, id)
+		return
+	}
 	ch, _ := a.channel(r.PathValue("id"))
 	if ch == nil {
 		http.Error(w, "No such channel", 404)
@@ -512,6 +516,31 @@ func (a *App) live(w http.ResponseWriter, r *http.Request) {
 	if err != nil && r.Context().Err() == nil {
 		ev("LIVE", "%s ended (%v)", ch.Number, err)
 	}
+}
+
+// GET /live/{id}.m3u8: an HLS channel's playlist, with every link made absolute, so the player
+// streams it the normal HLS way (adaptive quality, the provider's own ad breaks) straight from the
+// provider. Other channels: their continuous stream.
+func (a *App) liveHLS(w http.ResponseWriter, r *http.Request, id string) {
+	ch, _ := a.channel(id)
+	if ch == nil {
+		http.Error(w, "No such channel", 404)
+		return
+	}
+	if !ch.HLS {
+		http.Redirect(w, r, "/live/"+url.PathEscape(id)+a.keyParam("?"), http.StatusFound)
+		return
+	}
+	text, from, err := fetchText(r.Context(), ch.Upstream)
+	if err != nil {
+		ev("WARN", "%s %s: the provider didn't answer (%v)", ch.Number, ch.Name, err)
+		http.Error(w, "The provider didn't answer: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	ev("LIVE", "%s %s → %s (HLS)", ch.Number, ch.Name, clientName(r))
+	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+	w.Header().Set("Cache-Control", "no-store")
+	io.WriteString(w, rewriteHLS(text, from))
 }
 
 type flushWriter struct {
@@ -560,9 +589,13 @@ func (a *App) playlist(w http.ResponseWriter, r *http.Request) {
 	defer a.mu.RUnlock()
 	q := func(s string) string { return strings.ReplaceAll(s, `"`, "'") }
 	for _, c := range a.channels {
-		fmt.Fprintf(w, "#EXTINF:-1 tvg-id=\"%s\" tvg-chno=\"%s\" tvg-name=\"%s\" tvg-logo=\"%s\" group-title=\"%s\",%s\n%s/live/%s%s\n",
+		ext := ""
+		if c.HLS {
+			ext = ".m3u8" // HLS channels: the provider's playlist, for the player to stream directly
+		}
+		fmt.Fprintf(w, "#EXTINF:-1 tvg-id=\"%s\" tvg-chno=\"%s\" tvg-name=\"%s\" tvg-logo=\"%s\" group-title=\"%s\",%s\n%s/live/%s%s%s\n",
 			q(c.ID), q(c.Number), q(c.Name), q(c.Logo), q(c.SourceName), strings.ReplaceAll(c.Name, "\n", " "),
-			base, url.PathEscape(c.ID), a.keyParam("?"))
+			base, url.PathEscape(c.ID), ext, a.keyParam("?"))
 	}
 }
 

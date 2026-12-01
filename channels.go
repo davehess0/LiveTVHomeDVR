@@ -20,6 +20,7 @@ type Channel struct {
 	Group      string `json:"group,omitempty"`
 	HD         bool   `json:"hd,omitempty"`
 	Favorite   bool   `json:"favorite,omitempty"` // marked a favorite in the HDHomeRun app
+	HLS        bool   `json:"hls,omitempty"`      // the stream is an HLS playlist (/live/<id>.m3u8 passes it on)
 	Source     string `json:"source"`             // Source.ID
 	SourceName string `json:"sourceName"`
 	Upstream   string `json:"-"` // where the stream really is
