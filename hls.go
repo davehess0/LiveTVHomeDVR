@@ -37,7 +37,8 @@ func isHLS(u *url.URL, contentType string, head []byte) bool {
 type hlsSegment struct {
 	seq int64
 	uri string
-	key *hlsKey // AES-128 encrypted (nil: not encrypted)
+	key *hlsKey   // AES-128 encrypted (nil: not encrypted)
+	at  time.Time // when it starts (#EXT-X-PROGRAM-DATE-TIME), if the playlist says
 }
 
 // hlsKey: a segment's AES-128 key (#EXT-X-KEY): where to get it, and its IV if the playlist gives
@@ -50,6 +51,7 @@ type hlsKey struct {
 type hlsPlaylist struct {
 	master   bool
 	variants []hlsVariant
+	audios   []hlsAudio
 	target   time.Duration // longest segment
 	segments []hlsSegment
 	initURI  string // fMP4 streams: the init segment (#EXT-X-MAP)
@@ -60,12 +62,21 @@ type hlsPlaylist struct {
 type hlsVariant struct {
 	uri       string
 	bandwidth int
+	audio     string // its audio group (#EXT-X-MEDIA TYPE=AUDIO GROUP-ID), if the sound comes separately
+}
+
+// hlsAudio: a separate audio stream (#EXT-X-MEDIA TYPE=AUDIO with a URI).
+type hlsAudio struct {
+	group, uri          string
+	isDefault, describe bool // DEFAULT=YES · an audio description track (for blind viewers)
 }
 
 var uriAttr = regexp.MustCompile(`URI="([^"]*)"`)
 var methodAttr = regexp.MustCompile(`METHOD=([A-Za-z0-9-]+)`)
 var ivAttr = regexp.MustCompile(`IV=0[xX]([0-9a-fA-F]+)`)
 var bandwidthAttr = regexp.MustCompile(`(?:^|,)BANDWIDTH=(\d+)`)
+var groupAttr = regexp.MustCompile(`GROUP-ID="([^"]*)"`)
+var audioAttr = regexp.MustCompile(`(?:^|,)AUDIO="([^"]*)"`)
 
 // parseHLS reads a playlist; links are made absolute against base.
 func parseHLS(body string, base *url.URL) hlsPlaylist {
@@ -73,7 +84,10 @@ func parseHLS(body string, base *url.URL) hlsPlaylist {
 	p.target = 6 * time.Second
 	seq := int64(0)
 	pendingBW := -1
+	pendingAudio := ""
 	var key *hlsKey
+	var clock time.Time // the next segment's start, from #EXT-X-PROGRAM-DATE-TIME
+	dur := 0.0          // the next segment's length (#EXTINF)
 	for _, raw := range strings.Split(body, "\n") {
 		line := strings.TrimSpace(raw)
 		switch {
@@ -84,10 +98,30 @@ func parseHLS(body string, base *url.URL) hlsPlaylist {
 			if m := bandwidthAttr.FindStringSubmatch(line[len("#EXT-X-STREAM-INF:"):]); m != nil {
 				pendingBW, _ = strconv.Atoi(m[1])
 			}
+			pendingAudio = ""
+			if m := audioAttr.FindStringSubmatch(line[len("#EXT-X-STREAM-INF:"):]); m != nil {
+				pendingAudio = m[1]
+			}
+		case strings.HasPrefix(line, "#EXT-X-MEDIA:") && strings.Contains(line, "TYPE=AUDIO"):
+			g, u := groupAttr.FindStringSubmatch(line), uriAttr.FindStringSubmatch(line)
+			if g != nil && u != nil {
+				p.audios = append(p.audios, hlsAudio{group: g[1], uri: resolve(base, u[1]),
+					isDefault: strings.Contains(line, "DEFAULT=YES"), describe: strings.Contains(line, "describes-video")})
+			}
 		case strings.HasPrefix(line, "#EXT-X-TARGETDURATION:"):
 			if n, err := strconv.Atoi(strings.TrimSpace(line[len("#EXT-X-TARGETDURATION:"):])); err == nil && n > 0 {
 				p.target = time.Duration(n) * time.Second
 			}
+		case strings.HasPrefix(line, "#EXT-X-PROGRAM-DATE-TIME:"):
+			if t, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(line[len("#EXT-X-PROGRAM-DATE-TIME:"):])); err == nil {
+				clock = t
+			}
+		case strings.HasPrefix(line, "#EXTINF:"):
+			v := strings.TrimSpace(line[len("#EXTINF:"):])
+			if i := strings.IndexByte(v, ','); i >= 0 {
+				v = v[:i]
+			}
+			dur, _ = strconv.ParseFloat(v, 64)
 		case strings.HasPrefix(line, "#EXT-X-MEDIA-SEQUENCE:"):
 			seq, _ = strconv.ParseInt(strings.TrimSpace(line[len("#EXT-X-MEDIA-SEQUENCE:"):]), 10, 64)
 		case strings.HasPrefix(line, "#EXT-X-MAP:"):
@@ -120,10 +154,14 @@ func parseHLS(body string, base *url.URL) hlsPlaylist {
 		case strings.HasPrefix(line, "#"):
 		default:
 			if pendingBW >= 0 {
-				p.variants = append(p.variants, hlsVariant{uri: resolve(base, line), bandwidth: pendingBW})
+				p.variants = append(p.variants, hlsVariant{uri: resolve(base, line), bandwidth: pendingBW, audio: pendingAudio})
 				pendingBW = -1
 			} else {
-				p.segments = append(p.segments, hlsSegment{seq: seq, uri: resolve(base, line), key: key})
+				p.segments = append(p.segments, hlsSegment{seq: seq, uri: resolve(base, line), key: key, at: clock})
+				if !clock.IsZero() {
+					clock = clock.Add(time.Duration(dur * float64(time.Second)))
+				}
+				dur = 0
 				seq++
 			}
 		}
@@ -176,19 +214,9 @@ func tsStart(b []byte) int {
 // skip it, but in one joined stream it breaks the video ("Invalid data found"). skipped: the bytes
 // left out, or -1 if the segment isn't MPEG-TS (then it's written as it is).
 func copyMediaSegment(ctx context.Context, s hlsSegment, keys *keyCache, w io.Writer) (n int64, skipped int, err error) {
-	var buf bytes.Buffer
-	if _, err = copySegment(ctx, s.uri, &buf); err != nil && buf.Len() == 0 {
+	b, skipped, err := mediaSegment(ctx, s, keys)
+	if b == nil {
 		return 0, 0, err
-	}
-	b := buf.Bytes()
-	if s.key != nil {
-		if b, err = keys.decrypt(ctx, s, b); err != nil {
-			return 0, 0, err
-		}
-	}
-	skipped = tsStart(b)
-	if skipped > 0 {
-		b = b[skipped:]
 	}
 	m, werr := w.Write(b)
 	if werr != nil {
@@ -253,6 +281,26 @@ func (l *limitWriter) Write(p []byte) (int, error) {
 	return l.w.Write(p)
 }
 
+// mediaSegment fetches one segment: decrypted, and without anything ahead of its video (see
+// copyMediaSegment). nil if it couldn't be had.
+func mediaSegment(ctx context.Context, s hlsSegment, keys *keyCache) (b []byte, skipped int, err error) {
+	var buf bytes.Buffer
+	if _, err = copySegment(ctx, s.uri, &buf); err != nil && buf.Len() == 0 {
+		return nil, 0, err
+	}
+	b = buf.Bytes()
+	if s.key != nil {
+		if b, err = keys.decrypt(ctx, s, b); err != nil {
+			return nil, 0, err
+		}
+	}
+	skipped = tsStart(b)
+	if skipped > 0 {
+		b = b[skipped:]
+	}
+	return b, skipped, err
+}
+
 // copySegment writes one segment; returns the bytes written.
 func copySegment(ctx context.Context, u string, w io.Writer) (int64, error) {
 	c, cancel := context.WithTimeout(ctx, 60*time.Second)
@@ -288,9 +336,23 @@ func copyHLS(ctx context.Context, body string, base *url.URL, w io.Writer, onByt
 				best = v
 			}
 		}
+		// The sound may come as a separate stream (Pluto, many channels): the variant's audio
+		// group's default track (not the audio description one), joined in (copyHLSWithAudio).
+		var audio *hlsAudio
+		for i, a := range p.audios {
+			if a.group != best.audio || a.describe {
+				continue
+			}
+			if audio == nil || (a.isDefault && !audio.isDefault) {
+				audio = &p.audios[i]
+			}
+		}
 		text, from, err := fetchText(ctx, best.uri)
 		if err != nil {
 			return err
+		}
+		if audio != nil {
+			return copyHLSWithAudio(ctx, parseHLS(text, from), from, audio.uri, w, onBytes)
 		}
 		p = parseHLS(text, from)
 		base = from
@@ -423,4 +485,111 @@ func rewriteHLS(body string, base *url.URL) string {
 		b.WriteByte('\n')
 	}
 	return b.String()
+}
+
+// copyHLSWithAudio follows a video playlist and its separate audio playlist together, and writes
+// each pair of segments (the same sequence number: the same stretch of time) joined into one
+// MPEG-TS stream with sound (see tsMux). A segment whose audio hasn't been listed yet waits a
+// round; after that it goes out without it, rather than holding the picture up.
+func copyHLSWithAudio(ctx context.Context, p hlsPlaylist, base *url.URL, audioURL string, w io.Writer, onBytes func(int64)) error {
+	if p.drm != "" {
+		return fmt.Errorf("this stream is protected (%s), which the DVR can't record", p.drm)
+	}
+	text, from, err := fetchText(ctx, audioURL)
+	if err != nil {
+		return fmt.Errorf("its sound: %w", err)
+	}
+	pa := parseHLS(text, from)
+	keys := &keyCache{m: map[string][]byte{}}
+	mux := newTSMux()
+	tw := &trackWriter{w: w}
+	videoURL, audioURL := base.String(), from.String()
+	var last int64 = -1
+	if n := len(p.segments); n > 3 && !p.ended {
+		last = p.segments[n-4].seq
+	}
+	waited := map[int64]int{}
+	lastNew := time.Now()
+	told := false
+	// A segment's sound: the audio segment that starts at the same moment (Pluto numbers its two
+	// playlists differently), or failing clock times, the one with the same number.
+	audioFor := func(s hlsSegment) (hlsSegment, bool) {
+		for _, a := range pa.segments {
+			if !s.at.IsZero() && !a.at.IsZero() {
+				if d := a.at.Sub(s.at); d > -time.Second && d < time.Second {
+					return a, true
+				}
+			} else if a.seq == s.seq {
+				return a, true
+			}
+		}
+		return hlsSegment{}, false
+	}
+	for ctx.Err() == nil {
+		for _, s := range p.segments {
+			if s.seq <= last {
+				continue
+			}
+			as, haveAudio := audioFor(s)
+			if !haveAudio && waited[s.seq] < 1 && !p.ended {
+				waited[s.seq]++
+				break // its sound isn't listed yet: next round
+			}
+			vb, _, _ := mediaSegment(ctx, s, keys)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if vb == nil {
+				vb, _, _ = mediaSegment(ctx, s, keys) // once more, then move on
+			}
+			var ab []byte
+			if haveAudio {
+				ab, _, _ = mediaSegment(ctx, as, keys)
+			}
+			last = s.seq
+			delete(waited, s.seq)
+			if vb == nil {
+				continue // this segment couldn't be had: on to the next
+			}
+			out := mux.join(vb, ab)
+			if !told {
+				told = true
+				switch {
+				case mux.videoHasAudio():
+					ev("HLS", "%s: the sound is in the video already", hostOf(s.uri))
+				case ab != nil:
+					ev("HLS", "%s: video and its separate sound, joined", hostOf(s.uri))
+				default:
+					ev("WARN", "%s: the separate sound didn't come", hostOf(s.uri))
+				}
+			}
+			if _, err := tw.Write(out); err != nil {
+				return err
+			}
+			lastNew = time.Now()
+			if onBytes != nil {
+				onBytes(int64(len(out)))
+			}
+		}
+		if p.ended {
+			return errors.New("the stream ended")
+		}
+		if time.Since(lastNew) > 3*p.target+20*time.Second {
+			return errors.New("no new video from the provider")
+		}
+		wait := p.target / 2
+		if wait < time.Second {
+			wait = time.Second
+		}
+		sleepCtx(ctx, wait)
+		if text, from, err := fetchText(ctx, videoURL); err == nil {
+			p = parseHLS(text, from)
+		} else if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if text, from, err := fetchText(ctx, audioURL); err == nil {
+			pa = parseHLS(text, from)
+		}
+	}
+	return ctx.Err()
 }
