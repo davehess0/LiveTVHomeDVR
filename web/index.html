@@ -12,7 +12,6 @@
   --glass: rgba(255,255,255,.055); --edge: rgba(255,255,255,.12); --hi: rgba(255,255,255,.16);
   --rec: #e5605a; --rec-fg: #ffc9c5; --live: #deaa50; --live-fg: #f0cf8e; --sched: #8ea3cf; --ok: #a9dcc0;
   --sans: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  --mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
   color-scheme: dark;
 }
 * { box-sizing: border-box; }
@@ -35,7 +34,7 @@ body { font: 15px/1.45 var(--sans); color: var(--fg);
 h1, h2 { margin: 0; letter-spacing: -0.01em; }
 h2 { font-size: 18px; }
 .dim { color: var(--dim); }
-.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.mono { font-variant-numeric: tabular-nums; } /* numbers line up; same font as everything else */
 button { font: inherit; color: inherit; cursor: pointer; }
 button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid #c7d4f0; outline-offset: 2px; }
 .btn { border-radius: 999px; padding: 10px 18px; font-weight: 600; border: 1px solid var(--edge); background: rgba(255,255,255,.07); color: var(--fg); }
@@ -87,12 +86,14 @@ nav.tabs button[aria-selected="true"] { background: rgba(255,255,255,.16); color
 #menu .opt b { display: block; }
 #menu .opt span { font-size: 13px; color: var(--dim); }
 #menu label { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--dim); padding: 2px 4px; }
-.log { font-family: var(--mono); font-size: 13px; line-height: 1.95; color: #c9cfda; overflow-x: auto; white-space: pre; }
+.log { font-size: 14px; line-height: 1.9; color: #c9cfda; overflow-x: auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.log .when { display: inline-block; width: 78px; }
+.log .kind { display: inline-block; width: 56px; font-size: 12px; font-weight: 600; letter-spacing: .04em; }
 .k-REC, .k-WARN { color: var(--rec-fg); } .k-LIVE { color: var(--live-fg); } .k-GUIDE, .k-SCHED, .k-RULE { color: #b6c6ea; } .k-DONE { color: var(--ok); }
 form { display: grid; gap: 10px; }
 label.f { display: grid; gap: 4px; font-size: 13px; color: var(--dim); }
 input:not([type=checkbox]) { font: inherit; color: var(--fg); padding: 9px 12px; border-radius: 12px; border: 1px solid var(--edge); background: rgba(0,0,0,.25); }
-code { font-family: var(--mono); font-size: 13px; word-break: break-all; color: #d6dcea; }
+code { font-size: 13px; word-break: break-all; color: #d6dcea; }
 .err { color: var(--rec-fg); font-size: 13px; }
 #toast { position: fixed; left: 50%; bottom: max(20px, env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 30; border-radius: 999px; padding: 10px 18px; background: rgba(30,34,46,.9); border: 1px solid var(--edge); }
 [hidden] { display: none !important; }
@@ -235,7 +236,8 @@ async function api(path, opts = {}) {
   return j;
 }
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
-const hm = s => { const d = new Date(s * 1000); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
+// 12-hour times: 6:31 PM
+const hm = s => new Date(s * 1000).toLocaleTimeString('en-US', {hour: 'numeric', minute: '2-digit'});
 const dayName = s => { const d = new Date(s * 1000), t = new Date(); if (d.toDateString() === t.toDateString()) return 'Today';
   const tm = new Date(t); tm.setDate(t.getDate() + 1); if (d.toDateString() === tm.toDateString()) return 'Tomorrow';
   return d.toLocaleDateString([], {weekday: 'short'}); };
@@ -377,7 +379,7 @@ document.querySelectorAll('#menu [data-act]').forEach(b => b.onclick = async () 
 });
 
 function drawLog(evs) {
-  $('#log').innerHTML = evs.slice(0, 12).map(e => `<div><span class="dim">${hm(e.time)}</span>  <span class="k-${esc(e.kind)}">${esc(e.kind.padEnd(5, ' '))}</span> ${esc(e.text)}</div>`).join('') || '<span class="dim">Nothing yet.</span>';
+  $('#log').innerHTML = evs.slice(0, 12).map(e => `<div><span class="dim when">${hm(e.time)}</span><span class="kind k-${esc(e.kind)}">${esc(e.kind)}</span>${esc(e.text)}</div>`).join('') || '<span class="dim">Nothing yet.</span>';
 }
 function drawUpNext() {
   const up = state.recs.filter(r => r.status === 'scheduled').sort((a, b) => a.start - b.start).slice(0, 5);

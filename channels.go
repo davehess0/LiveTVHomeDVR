@@ -18,7 +18,8 @@ type Channel struct {
 	Logo       string `json:"logo,omitempty"`
 	Group      string `json:"group,omitempty"`
 	HD         bool   `json:"hd,omitempty"`
-	Source     string `json:"source"` // Source.ID
+	Favorite   bool   `json:"favorite,omitempty"` // marked a favorite in the HDHomeRun app
+	Source     string `json:"source"`             // Source.ID
 	SourceName string `json:"sourceName"`
 	Upstream   string `json:"-"` // where the stream really is
 	guideKeys  []string

@@ -176,7 +176,7 @@ func (a *App) add(r *Recording) (Recording, bool) {
 	}
 	a.recs.items[r.ID] = r
 	a.recs.mu.Unlock()
-	ev("SCHED", "%s %s on %s %s at %s", r.Title, r.Episode, r.ChannelNumber, r.ChannelName, time.Unix(r.Start, 0).Format("Mon 15:04"))
+	ev("SCHED", "%s %s on %s %s at %s", r.Title, r.Episode, r.ChannelNumber, r.ChannelName, time.Unix(r.Start, 0).Format("Mon 3:04 PM"))
 	return *r, true
 }
 
@@ -247,7 +247,7 @@ func (a *App) startRecording(id string) {
 	}
 	a.recs.update(id, func(x *Recording) { x.Status, x.File, x.Error = "recording", r.File, "" })
 	a.recs.save()
-	ev("REC", "start %s %s on %s · until %s", r.Title, r.Episode, r.ChannelNumber, time.Unix(r.until(), 0).Format("15:04"))
+	ev("REC", "start %s %s on %s · until %s", r.Title, r.Episode, r.ChannelNumber, time.Unix(r.until(), 0).Format("3:04 PM"))
 	go func() {
 		defer running.wg.Done()
 		defer func() {

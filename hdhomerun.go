@@ -56,6 +56,7 @@ type hdhrLineup struct {
 	GuideName   string
 	HD          int
 	DRM         int
+	Favorite    int
 	URL         string
 }
 
@@ -101,6 +102,7 @@ func loadHDHomeRun(ctx context.Context, s Source) ([]*Channel, map[string][]Airi
 			Number:     l.GuideNumber,
 			Name:       l.GuideName,
 			HD:         l.HD == 1,
+			Favorite:   l.Favorite == 1,
 			Source:     s.ID,
 			SourceName: s.Name,
 			Upstream:   l.URL,
