@@ -16,7 +16,7 @@
 /* Calm Glass: dim frosted panels on a dark slate wall with faint muted glows.
    Red = recording, amber = someone watching live; everything else neutral. */
 :root {
-  --wall: #10131a; --fg: #e9ecf2; --dim: #a3abba; --faint: rgba(255,255,255,.10);
+  --wall: #10131a; --solid: #1a1e27; --fg: #e9ecf2; --dim: #a3abba; --faint: rgba(255,255,255,.10);
   --glass: rgba(255,255,255,.055); --edge: rgba(255,255,255,.12); --hi: rgba(255,255,255,.16);
   --rec: #e5605a; --rec-fg: #ffc9c5; --live: #deaa50; --live-fg: #f0cf8e; --sched: #8ea3cf; --ok: #a9dcc0;
   --sans: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -66,12 +66,18 @@ nav.tabs button[aria-selected="true"] { background: rgba(255,255,255,.16); color
 .seg { display: flex; gap: 2px; padding: 4px; border-radius: 999px; font-size: 13px; }
 .seg button { border: 0; border-radius: 999px; padding: 6px 14px; background: transparent; color: #c3cad6; }
 .seg button[aria-pressed="true"] { background: rgba(255,255,255,.16); color: #fff; font-weight: 600; }
-.gscroll { overflow-x: auto; }
+/* The guide scrolls inside its panel, so the times stay at the top and the channels at the left. */
+.gscroll { overflow: auto; max-height: max(320px, calc(100dvh - 150px)); border-radius: 14px; }
 .grid { min-width: 860px; }
-.ruler, .grow { display: grid; grid-template-columns: 150px 1fr; gap: 8px; }
+.ruler, .grow { display: grid; grid-template-columns: 158px 1fr; }
+.ruler { position: sticky; top: 0; z-index: 3; background: var(--solid); padding-bottom: 6px; }
+.ruler > div:first-child, .chname { position: sticky; left: 0; background: var(--solid); }
+.ruler > div:first-child { z-index: 4; }
+.chname { z-index: 2; padding-right: 8px; }
 .ruler .times { position: relative; height: 20px; }
 .ruler .times span { position: absolute; font-size: 12px; }
-.grow { margin-top: 8px; }
+.grow > .chname { padding-top: 8px; }
+.grow > .lane { margin-top: 8px; }
 .chname { display: flex; flex-direction: column; justify-content: center; min-width: 0; }
 .chname b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chname span { font-size: 12px; }
@@ -122,6 +128,7 @@ code { font-family: inherit; font-size: 13px; word-break: break-all; color: #d6d
 #toast { position: fixed; left: 50%; bottom: max(20px, env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 30; border-radius: 999px; padding: 10px 18px; background: rgba(30,34,46,.9); border: 1px solid var(--edge); }
 [hidden] { display: none !important; }
 @media (prefers-reduced-motion: no-preference) { .air, .btn, nav.tabs button { transition: background .15s; } }
+@media (max-width: 640px) { .ruler, .grow { grid-template-columns: 118px 1fr; } .chname .src { display: none; } .grid { min-width: 760px; } }
 @media (max-width: 640px) { #clock { margin-left: 0; } header.top { border-radius: 26px; } }
 </style>
 </head>
@@ -386,8 +393,7 @@ function drawGuide() {
   for (const row of state.rows) {
     const c = row.channel;
     if (filter !== 'all' && kinds[c.source] !== filter) continue;
-    h += `<div class="grow"><div class="chname"><b>${esc(c.number)} ${esc(c.name)}</b><span class="dim">${esc(c.sourceName)}
-      · <button class="watchlink" data-watch="${esc(c.id)}" data-name="${esc(c.number + ' ' + c.name)}">▶ Watch</button></span></div><div class="lane">`;
+    h += `<div class="grow"><div class="chname"><b>${esc(c.number)} ${esc(c.name)}</b><span class="dim"><span class="src">${esc(c.sourceName)} · </span><button class="watchlink" data-watch="${esc(c.id)}" data-name="${esc(c.number + ' ' + c.name)}">▶ Watch</button></span></div><div class="lane">`;
     if (!row.airings.length) h += `<div class="air" style="left: 0; width: 100%; color: var(--dim)"><span class="t">No guide data</span></div>`;
     for (const a of row.airings) {
       const left = pos(a.start), width = pos(a.end) - left;
