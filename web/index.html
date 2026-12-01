@@ -109,9 +109,9 @@ nav.tabs button[aria-selected="true"] { background: rgba(255,255,255,.16); color
 #catlist input { width: 18px; height: 18px; accent-color: #8ea3cf; }
 #player { position: fixed; inset: 0; z-index: 40; background: #000; display: flex; flex-direction: column; }
 #player video { flex: 1; min-height: 0; width: 100%; background: #000; }
-#player .bar { display: flex; align-items: center; gap: 12px; padding: max(12px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) 12px max(16px, env(safe-area-inset-left));
+#player .pbar { display: flex; align-items: center; gap: 12px; padding: max(12px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) 12px max(16px, env(safe-area-inset-left));
   background: rgba(16,19,26,.92); }
-#player .bar b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#player .pbar b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #pspin { position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; margin: -64px 0 0 -22px; border-radius: 50%;
   border: 3px solid rgba(255,255,255,.18); border-top-color: #fff; animation: spin .9s linear infinite; pointer-events: none; }
 @keyframes spin { to { transform: rotate(360deg); } }
@@ -289,7 +289,7 @@ code { font-family: inherit; font-size: 13px; word-break: break-all; color: #d6d
   </div>
 </div>
 <div id="player" role="dialog" aria-modal="true" aria-labelledby="ptitle" hidden>
-  <div class="bar"><b id="ptitle"></b><button class="btn" id="pclose" type="button">Close</button></div>
+  <div class="pbar"><b id="ptitle"></b><button class="btn" id="pclose" type="button">Close</button></div>
   <video id="pvideo" playsinline autoplay></video>
   <div id="pspin" role="progressbar" aria-label="Loading" hidden></div>
   <div id="pstatus" aria-live="polite"></div>

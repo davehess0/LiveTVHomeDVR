@@ -1,6 +1,6 @@
 # Live TV Home DVR: a small image for NAS boxes and Raspberry Pis (amd64, arm64, armv7).
 # Go cross-compiles, so the build stage runs on the builder's own platform.
-FROM --platform=$BUILDPLATFORM golang:1.23-alpine AS build
+FROM --platform=$BUILDPLATFORM golang:1.25-alpine AS build
 WORKDIR /src
 COPY . .
 ARG TARGETOS TARGETARCH TARGETVARIANT VERSION=dev

@@ -266,6 +266,7 @@ func (a *App) startRecording(id string) {
 	a.recs.save()
 	ev("REC", "start %s %s on %s · until %s", r.Title, r.Episode, r.ChannelNumber, time.Unix(r.until(), 0).Format("3:04 PM"))
 	go func() {
+		defer crashReport()
 		defer running.wg.Done()
 		defer func() {
 			running.Lock()

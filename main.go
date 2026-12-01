@@ -53,6 +53,8 @@ func env(name, def string) string {
 
 func main() {
 	log.SetFlags(log.Ldate | log.Ltime)
+	initTelemetry()
+	defer flushTelemetry()
 	a := &App{
 		cfgDir:    env("DVR_CONFIG", "/config"),
 		recDir:    env("DVR_RECORDINGS", "/recordings"),
@@ -74,20 +76,20 @@ func main() {
 	}
 	for _, d := range []string{a.cfgDir, a.recDir} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
-			log.Fatalf("Can't use folder %s: %v", d, err)
+			fatalf("Can't use folder %s: %v", d, err)
 		}
 	}
 	a.settings = defaultSettings()
 	if err := loadJSON(a.settingsPath(), &a.settings); err != nil {
-		log.Fatalf("Can't read %s: %v", a.settingsPath(), err)
+		fatalf("Can't read %s: %v", a.settingsPath(), err)
 	}
 	a.recs = newRecStore(filepath.Join(a.cfgDir, "recordings.json"))
 	if err := a.recs.load(); err != nil {
-		log.Fatalf("Can't read the recordings list: %v", err)
+		fatalf("Can't read the recordings list: %v", err)
 	}
 	a.rules = newRuleStore(filepath.Join(a.cfgDir, "rules.json"))
 	if err := a.rules.load(); err != nil {
-		log.Fatalf("Can't read the series rules: %v", err)
+		fatalf("Can't read the series rules: %v", err)
 	}
 
 	log.Printf("Live TV Home DVR %s · config %s · recordings %s · listening on %s", version, a.cfgDir, a.recDir, listen)
@@ -99,16 +101,16 @@ func main() {
 	defer stop()
 	a.ctx = ctx
 
-	go a.refreshLoop(ctx)
-	go a.schedulerLoop(ctx)
-	go a.postLoop(ctx)
-	go a.watchReaper(ctx)
+	go func() { defer crashReport(); a.refreshLoop(ctx) }()
+	go func() { defer crashReport(); a.schedulerLoop(ctx) }()
+	go func() { defer crashReport(); a.postLoop(ctx) }()
+	go func() { defer crashReport(); a.watchReaper(ctx) }()
 
 	a.listen = listen
-	srv := &http.Server{Addr: listen, Handler: a.routes(), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Addr: listen, Handler: withTelemetry(a.routes()), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Fatalf("Web server stopped: %v", err)
+			fatalf("Web server stopped: %v", err)
 		}
 	}()
 

@@ -90,6 +90,7 @@ func (a *App) join(ch *Channel, kind, label string) (*sub, *hub, error) {
 // run reads the channel until the last one leaves (or the stream fails) and hands every chunk to
 // everyone on it.
 func (h *hub) run(ctx context.Context) {
+	defer crashReport()
 	defer close(h.done)
 	err := copyStream(ctx, h.ch.Upstream, h, h.lease.add)
 	hubs.Lock()

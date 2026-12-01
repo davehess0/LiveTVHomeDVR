@@ -214,6 +214,7 @@ func watchArgs(in watchInput, dir string, gpu bool) []string {
 }
 
 func (s *watchSession) run(ctx context.Context, ff string, in watchInput, gpu bool) {
+	defer crashReport()
 	defer close(s.done)
 	msg, started := s.runOnce(ctx, ff, in, gpu)
 	if msg != "" && !started && in.fallback != "" && ctx.Err() == nil {
