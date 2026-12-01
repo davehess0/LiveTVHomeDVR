@@ -138,7 +138,7 @@ label.f { display: grid; gap: 4px; font-size: 13px; color: var(--dim); }
 input:not([type=checkbox]) { font: inherit; color: var(--fg); padding: 9px 12px; border-radius: 12px; border: 1px solid var(--edge); background: rgba(0,0,0,.25); }
 code { font-family: inherit; font-size: 13px; word-break: break-all; color: #d6dcea; }
 .err { color: var(--rec-fg); font-size: 13px; }
-#toast { position: fixed; left: 50%; bottom: max(20px, env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 30; border-radius: 999px; padding: 10px 18px; background: rgba(30,34,46,.9); border: 1px solid var(--edge); }
+#toast { position: fixed; left: 50%; bottom: max(20px, env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 50; border-radius: 999px; padding: 10px 18px; background: rgba(30,34,46,.9); border: 1px solid var(--edge); }
 [hidden] { display: none !important; }
 @media (prefers-reduced-motion: no-preference) { .air, .btn, nav.tabs button { transition: background .15s; } }
 @media (max-width: 640px) { .ruler, .grow { grid-template-columns: 128px 1fr; } .chname .src { display: none; } .grid { min-width: 760px; } }
@@ -556,7 +556,7 @@ async function openPlayer(body, title, rec) {
   try {
     const x = await api('/api/watch', {method: 'POST', body});
     play = {id: x.id, rec, start: body.start || 0, hls: null};
-    v.onplaying = () => { spin(false); $('#pstatus').textContent = ''; v.controls = true; };
+    v.onplaying = () => { spin(false); $('#pstatus').textContent = ''; v.controls = true; soundCheck(play); };
     v.onwaiting = () => { if (play && v.controls) spin(true); }; // buffering after it started
     // hls.js wherever it runs (Chrome and Edge now also claim to play HLS themselves, but their own
     // players fail on some streams); the browser's own player only where hls.js can't (iPhone).
@@ -570,6 +570,7 @@ async function openPlayer(body, title, rec) {
         if (d.type === Hls.ErrorTypes.MEDIA_ERROR && recovered++ < 2) { play.hls.recoverMediaError(); return; }
         whyStopped(d.details + (d.error?.message ? ' (' + d.error.message + ')' : ''));
       });
+      play.hls.on(Hls.Events.BUFFER_CODECS, (e, d) => { if (play) play.codecs = d; });
       play.hls.loadSource(x.url);
       play.hls.attachMedia(v);
     } else if (v.canPlayType('application/vnd.apple.mpegurl')) {
@@ -588,6 +589,23 @@ async function openPlayer(body, title, rec) {
     });
     watchdog(p, body.channelId ? 'Tuning' : 'Starting');
   } catch (e) { spin(false); $('#pstatus').textContent = e.message; }
+}
+// A few seconds into playback: is there sound? If the browser is decoding none (Chrome counts it),
+// tell the DVR, with what the stream carries, so the event log (and Sentry) say why.
+function soundCheck(p) {
+  if (!p || p.soundChecked) return;
+  p.soundChecked = true;
+  const v = $('#pvideo'), t0 = v.currentTime;
+  setTimeout(() => {
+    if (play !== p || v.paused || v.currentTime - t0 < 3) return;
+    const decoded = v.webkitAudioDecodedByteCount, c = p.codecs || {};
+    const what = 'audio ' + (c.audio ? (c.audio.codec || '?') + (c.audio.metadata?.channelCount ? ' ' + c.audio.metadata.channelCount + 'ch' : '') : 'none in the stream') +
+      ', video ' + (c.video?.codec || c.audiovideo?.codec || '?') + (v.muted ? ', muted' : '') + ', volume ' + Math.round(v.volume * 100) + '%';
+    if (v.muted || v.volume === 0) { toast('The player is muted: turn the sound up with the speaker button.'); return; }
+    if (decoded === 0 || !c.audio) {
+      api('/api/watch/' + p.id + '/report', {method: 'POST', body: {error: 'no sound (' + what + ', ' + (decoded ?? '?') + ' bytes of sound decoded)', browser: navigator.userAgent}}).catch(() => {});
+    }
+  }, 6000);
 }
 function spin(on) { $('#pspin').hidden = !on; }
 // While it starts: say how long it's been, and stop waiting as soon as the DVR says it failed.

@@ -4,6 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -33,16 +37,24 @@ func isHLS(u *url.URL, contentType string, head []byte) bool {
 type hlsSegment struct {
 	seq int64
 	uri string
+	key *hlsKey // AES-128 encrypted (nil: not encrypted)
+}
+
+// hlsKey: a segment's AES-128 key (#EXT-X-KEY): where to get it, and its IV if the playlist gives
+// one (otherwise the IV is the segment's sequence number).
+type hlsKey struct {
+	uri string
+	iv  []byte
 }
 
 type hlsPlaylist struct {
-	master    bool
-	variants  []hlsVariant
-	target    time.Duration // longest segment
-	segments  []hlsSegment
-	initURI   string // fMP4 streams: the init segment (#EXT-X-MAP)
-	encrypted bool
-	ended     bool
+	master   bool
+	variants []hlsVariant
+	target   time.Duration // longest segment
+	segments []hlsSegment
+	initURI  string // fMP4 streams: the init segment (#EXT-X-MAP)
+	drm      string // encryption the DVR can't undo (SAMPLE-AES, DRM systems)
+	ended    bool
 }
 
 type hlsVariant struct {
@@ -51,6 +63,8 @@ type hlsVariant struct {
 }
 
 var uriAttr = regexp.MustCompile(`URI="([^"]*)"`)
+var methodAttr = regexp.MustCompile(`METHOD=([A-Za-z0-9-]+)`)
+var ivAttr = regexp.MustCompile(`IV=0[xX]([0-9a-fA-F]+)`)
 var bandwidthAttr = regexp.MustCompile(`(?:^|,)BANDWIDTH=(\d+)`)
 
 // parseHLS reads a playlist; links are made absolute against base.
@@ -59,6 +73,7 @@ func parseHLS(body string, base *url.URL) hlsPlaylist {
 	p.target = 6 * time.Second
 	seq := int64(0)
 	pendingBW := -1
+	var key *hlsKey
 	for _, raw := range strings.Split(body, "\n") {
 		line := strings.TrimSpace(raw)
 		switch {
@@ -80,8 +95,25 @@ func parseHLS(body string, base *url.URL) hlsPlaylist {
 				p.initURI = resolve(base, m[1])
 			}
 		case strings.HasPrefix(line, "#EXT-X-KEY:"):
-			if !strings.Contains(line, "METHOD=NONE") {
-				p.encrypted = true
+			method := ""
+			if m := methodAttr.FindStringSubmatch(line); m != nil {
+				method = strings.ToUpper(m[1])
+			}
+			switch method {
+			case "NONE":
+				key = nil
+			case "AES-128":
+				key = &hlsKey{}
+				if m := uriAttr.FindStringSubmatch(line); m != nil {
+					key.uri = resolve(base, m[1])
+				}
+				if m := ivAttr.FindStringSubmatch(line); m != nil {
+					if b, err := hex.DecodeString(fmt.Sprintf("%032s", m[1])); err == nil && len(b) == 16 {
+						key.iv = b
+					}
+				}
+			default:
+				p.drm = method
 			}
 		case line == "#EXT-X-ENDLIST":
 			p.ended = true
@@ -91,7 +123,7 @@ func parseHLS(body string, base *url.URL) hlsPlaylist {
 				p.variants = append(p.variants, hlsVariant{uri: resolve(base, line), bandwidth: pendingBW})
 				pendingBW = -1
 			} else {
-				p.segments = append(p.segments, hlsSegment{seq: seq, uri: resolve(base, line)})
+				p.segments = append(p.segments, hlsSegment{seq: seq, uri: resolve(base, line), key: key})
 				seq++
 			}
 		}
@@ -143,12 +175,17 @@ func tsStart(b []byte) int {
 // a fake image header (PNG, JPEG…) or ID3 tags in front; players that open each segment on its own
 // skip it, but in one joined stream it breaks the video ("Invalid data found"). skipped: the bytes
 // left out, or -1 if the segment isn't MPEG-TS (then it's written as it is).
-func copyMediaSegment(ctx context.Context, u string, w io.Writer) (n int64, skipped int, err error) {
+func copyMediaSegment(ctx context.Context, s hlsSegment, keys *keyCache, w io.Writer) (n int64, skipped int, err error) {
 	var buf bytes.Buffer
-	if _, err = copySegment(ctx, u, &buf); err != nil && buf.Len() == 0 {
+	if _, err = copySegment(ctx, s.uri, &buf); err != nil && buf.Len() == 0 {
 		return 0, 0, err
 	}
 	b := buf.Bytes()
+	if s.key != nil {
+		if b, err = keys.decrypt(ctx, s, b); err != nil {
+			return 0, 0, err
+		}
+	}
 	skipped = tsStart(b)
 	if skipped > 0 {
 		b = b[skipped:]
@@ -158,6 +195,62 @@ func copyMediaSegment(ctx context.Context, u string, w io.Writer) (n int64, skip
 		return int64(m), skipped, werr
 	}
 	return int64(m), skipped, err
+}
+
+// keyCache holds a stream's AES-128 keys (providers change them now and then).
+type keyCache struct {
+	m map[string][]byte
+}
+
+// decrypt undoes a segment's AES-128 encryption (AES-CBC with PKCS#7 padding, as HLS specifies).
+func (k *keyCache) decrypt(ctx context.Context, s hlsSegment, b []byte) ([]byte, error) {
+	key, ok := k.m[s.key.uri]
+	if !ok {
+		var buf bytes.Buffer
+		if _, err := copySegment(ctx, s.key.uri, &limitWriter{w: &buf, n: 64}); err != nil {
+			return nil, fmt.Errorf("the stream's key: %w", err)
+		}
+		if buf.Len() != 16 {
+			return nil, fmt.Errorf("the stream's key is %d bytes, not 16", buf.Len())
+		}
+		key = buf.Bytes()
+		if len(k.m) > 32 {
+			clear(k.m)
+		}
+		k.m[s.key.uri] = key
+	}
+	if len(b) == 0 || len(b)%aes.BlockSize != 0 {
+		return nil, fmt.Errorf("an encrypted segment of %d bytes isn't whole blocks", len(b))
+	}
+	iv := s.key.iv
+	if iv == nil {
+		iv = make([]byte, 16)
+		binary.BigEndian.PutUint64(iv[8:], uint64(s.seq))
+	}
+	c, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]byte, len(b))
+	cipher.NewCBCDecrypter(c, iv).CryptBlocks(out, b)
+	if pad := int(out[len(out)-1]); pad >= 1 && pad <= aes.BlockSize && pad <= len(out) {
+		out = out[:len(out)-pad]
+	}
+	return out, nil
+}
+
+// limitWriter accepts up to n bytes and fails after.
+type limitWriter struct {
+	w io.Writer
+	n int
+}
+
+func (l *limitWriter) Write(p []byte) (int, error) {
+	if len(p) > l.n {
+		return 0, errors.New("too large")
+	}
+	l.n -= len(p)
+	return l.w.Write(p)
 }
 
 // copySegment writes one segment; returns the bytes written.
@@ -202,9 +295,10 @@ func copyHLS(ctx context.Context, body string, base *url.URL, w io.Writer, onByt
 		p = parseHLS(text, from)
 		base = from
 	}
-	if p.encrypted {
-		return errors.New("this HLS stream is encrypted, which the DVR can't record yet")
+	if p.drm != "" {
+		return fmt.Errorf("this stream is protected (%s), which the DVR can't record", p.drm)
 	}
+	keys := &keyCache{m: map[string][]byte{}}
 	playlistURL := base.String()
 	var last int64 = -1
 	if n := len(p.segments); n > 3 && !p.ended {
@@ -238,7 +332,7 @@ func copyHLS(ctx context.Context, body string, base *url.URL, w io.Writer, onByt
 			if p.initURI != "" { // fMP4: the segments follow their init segment as they are
 				n, err = copySegment(ctx, s.uri, tw)
 			} else {
-				n, skipped, err = copyMediaSegment(ctx, s.uri, tw)
+				n, skipped, err = copyMediaSegment(ctx, s, keys, tw)
 			}
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -247,7 +341,7 @@ func copyHLS(ctx context.Context, body string, base *url.URL, w io.Writer, onByt
 				return tw.err // the viewer went away, or the disk is full
 			}
 			if err != nil && n == 0 {
-				n, skipped, _ = copyMediaSegment(ctx, s.uri, tw) // once more, then move on
+				n, skipped, _ = copyMediaSegment(ctx, s, keys, tw) // once more, then move on
 				if tw.err != nil {
 					return tw.err
 				}

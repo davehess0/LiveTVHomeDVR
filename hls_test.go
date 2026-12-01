@@ -3,6 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"encoding/hex"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -100,5 +103,58 @@ func TestFFLog(t *testing.T) {
 	}
 	if got := l.errors(); !strings.HasPrefix(got, "[in#0 @ 0x7f] Error opening input") || !strings.Contains(got, "Error opening input files") || strings.Contains(got, "Stream") {
 		t.Errorf("errors() = %q", got)
+	}
+}
+
+// AES-128 encrypted HLS (as many IPTV providers send): the joined stream is the decrypted video.
+// One segment's IV is in the playlist; the other's is its sequence number.
+func TestEncryptedHLS(t *testing.T) {
+	key := []byte("0123456789abcdef")
+	seg := func(n byte) []byte {
+		ts := make([]byte, 188*3)
+		for i := 0; i < len(ts); i += 188 {
+			ts[i], ts[i+1] = 0x47, n
+		}
+		return ts
+	}
+	enc := func(plain, iv []byte) []byte {
+		pad := aes.BlockSize - len(plain)%aes.BlockSize
+		p := append(append([]byte{}, plain...), bytes.Repeat([]byte{byte(pad)}, pad)...)
+		c, _ := aes.NewCipher(key)
+		out := make([]byte, len(p))
+		cipher.NewCBCEncrypter(c, iv).CryptBlocks(out, p)
+		return out
+	}
+	iv1, _ := hex.DecodeString("000102030405060708090a0b0c0d0e0f")
+	iv2 := make([]byte, 16)
+	iv2[15] = 8 // sequence number 8
+	mux := http.NewServeMux()
+	mux.HandleFunc("/p.m3u8", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:7\n" +
+			"#EXT-X-KEY:METHOD=AES-128,URI=\"k.key\",IV=0x000102030405060708090a0b0c0d0e0f\n#EXTINF:2,\na.ts\n" +
+			"#EXT-X-KEY:METHOD=AES-128,URI=\"k.key\"\n#EXTINF:2,\nb.ts\n#EXT-X-ENDLIST\n"))
+	})
+	mux.HandleFunc("/k.key", func(w http.ResponseWriter, r *http.Request) { w.Write(key) })
+	mux.HandleFunc("/a.ts", func(w http.ResponseWriter, r *http.Request) { w.Write(enc(seg(1), iv1)) })
+	mux.HandleFunc("/b.ts", func(w http.ResponseWriter, r *http.Request) { w.Write(enc(seg(2), iv2)) })
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	var out bytes.Buffer
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	copyStream(ctx, srv.URL+"/p.m3u8", &out, nil)
+	if want := append(seg(1), seg(2)...); !bytes.Equal(out.Bytes(), want) {
+		t.Errorf("wrote %d bytes (%x…), want the %d decrypted bytes", out.Len(), out.Bytes()[:min(8, out.Len())], len(want))
+	}
+}
+
+func TestProtectedHLS(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://x\"\n#EXTINF:2,\na.ts\n"))
+	}))
+	defer srv.Close()
+	err := copyStream(context.Background(), srv.URL+"/p.m3u8", io.Discard, nil)
+	if err == nil || !strings.Contains(err.Error(), "SAMPLE-AES") {
+		t.Errorf("err = %v", err)
 	}
 }
