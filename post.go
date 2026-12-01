@@ -46,7 +46,7 @@ func (a *App) postLoop(ctx context.Context) {
 		return
 	}
 	for _, r := range a.recs.all() {
-		if r.Status == "done" && a.needsPost(r) {
+		if r.Status == "done" && a.needsPost(r) && fileSize(filepath.Join(a.recDir, r.File)) > 0 {
 			a.queuePost(r.ID)
 		}
 	}
@@ -73,6 +73,21 @@ func (a *App) postProcess(ctx context.Context, id string) {
 		return
 	}
 	path := filepath.Join(a.recDir, r.File)
+	// The file can be gone by now (deleted, or a series that keeps only its newest episodes): say
+	// so plainly, rather than as ffmpeg's "No such file or directory".
+	missing := func() bool {
+		if _, err := os.Stat(path); err == nil {
+			return false
+		}
+		if _, ok := a.recs.get(id); ok {
+			ev("WARN", "%s %s: its file isn't in the recordings folder (%s), so it wasn't checked for commercials or converted", r.Title, r.Episode, r.File)
+		}
+		a.recs.update(id, func(x *Recording) { x.Post = "" })
+		return true
+	}
+	if missing() {
+		return
+	}
 	ff := ffmpegPath()
 	a.mu.RLock()
 	detect, convert := a.settings.DetectCommercials, a.settings.Convert
@@ -97,6 +112,9 @@ func (a *App) postProcess(ctx context.Context, id string) {
 	}
 
 	if convert != "" && convert != "off" && !r.Converted {
+		if missing() {
+			return
+		}
 		a.recs.update(id, func(x *Recording) { x.Post = "Converting to H.264" })
 		t0 := time.Now()
 		before := fileSize(path)

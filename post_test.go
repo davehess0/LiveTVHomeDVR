@@ -5,6 +5,7 @@ import (
 	"math"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -45,5 +46,28 @@ func TestCommercialsAndConversion(t *testing.T) {
 	}
 	if d := mediaDuration(ctx, ff, src); math.Abs(d-240) > 2 {
 		t.Errorf("converted file is %.1f s long, want 240", d)
+	}
+}
+
+// A recording whose file is gone isn't run through ffmpeg: the event log says the file is missing.
+func TestPostProcessMissingFile(t *testing.T) {
+	a := testApp(t, nil)
+	a.settings.DetectCommercials = true
+	a.recs.items["r1"] = &Recording{ID: "r1", Title: "South Park", Episode: "S04E07", Status: "done", File: "South Park/gone.ts", Start: 1, End: 2}
+	a.postProcess(context.Background(), "r1")
+	found := false
+	for _, e := range recentEvents(5) {
+		if strings.Contains(e.Text, "South Park S04E07: its file isn't in the recordings folder") {
+			found = true
+		}
+		if strings.Contains(e.Text, "couldn't look for commercials") {
+			t.Errorf("ran ffmpeg on a missing file: %s", e.Text)
+		}
+	}
+	if !found {
+		t.Error("no event saying the file is missing")
+	}
+	if r, _ := a.recs.get("r1"); r.Post != "" {
+		t.Errorf("still shows %q", r.Post)
 	}
 }
