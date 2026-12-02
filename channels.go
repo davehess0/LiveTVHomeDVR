@@ -188,6 +188,7 @@ func (a *App) reload(ctx context.Context) {
 	log.Printf("Loaded %d channels from %d sources in %.1f s", len(chans), len(sources), time.Since(t0).Seconds())
 	a.loaded.Store(true)
 	a.applyRules() // a new guide can hold new episodes for series rules
+	a.reportConflicts()
 }
 
 // numberLess orders "4.1" < "4.10" < "5.1" < "1003": by each dotted part as a number.

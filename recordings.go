@@ -55,6 +55,9 @@ type Recording struct {
 	Position int64 `json:"position,omitempty"` // where playback stopped (seconds)
 	Watched  bool  `json:"watched,omitempty"`
 	Created  int64 `json:"created"`
+
+	// Worked out when the list is asked for, never saved: it won't get a tuner (see conflicts).
+	Conflict *Conflict `json:"conflict,omitempty"`
 }
 
 func (r *Recording) from() int64  { return r.Start - int64(r.PadBefore) }
@@ -126,7 +129,15 @@ func (s *RecStore) all() []Recording {
 		out = append(out, *r)
 	}
 	s.mu.Unlock()
-	sort.Slice(out, func(i, j int) bool { return out[i].Start < out[j].Start })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Start != out[j].Start {
+			return out[i].Start < out[j].Start
+		}
+		if out[i].Created != out[j].Created { // scheduled first, started (and given a tuner) first
+			return out[i].Created < out[j].Created
+		}
+		return out[i].ID < out[j].ID
+	})
 	return out
 }
 
@@ -168,7 +179,7 @@ func (a *App) recordingFor(ch *Channel, ai Airing) *Recording {
 		Title: ai.Title, EpisodeTitle: ai.EpisodeTitle, Episode: ai.Episode, Synopsis: ai.Synopsis, Image: ai.Image,
 		SeriesID: ai.SeriesID, Categories: ai.Categories, First: ai.First, Start: ai.Start, End: ai.End, Status: "scheduled"}
 	a.mu.RLock()
-	r.PadBefore, r.PadAfter = a.settings.PadBeforeSec, a.settings.PadAfterSec
+	r.PadBefore, r.PadAfter = a.settings.PadBeforeSec, padAfterFor(a.settings, ai.Categories)
 	a.mu.RUnlock()
 	return r
 }

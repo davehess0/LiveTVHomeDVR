@@ -68,6 +68,7 @@ func (a *App) routes() http.Handler {
 	m.HandleFunc("GET /api/recordings", a.apiRecordings)
 	m.HandleFunc("POST /api/recordings", a.apiRecord)
 	m.HandleFunc("DELETE /api/recordings/{id}", a.apiDeleteRecording)
+	m.HandleFunc("POST /api/recordings/{id}/alternative", a.apiAlternative)
 	m.HandleFunc("GET /api/recordings/{id}/stream", a.apiRecordingStream)
 	m.HandleFunc("GET /api/recordings/{id}/poster", a.apiPoster)
 	m.HandleFunc("PUT /api/recordings/{id}/progress", a.apiProgress)
@@ -98,7 +99,7 @@ func (a *App) routes() http.Handler {
 	m.HandleFunc("GET /api/settings", func(w http.ResponseWriter, r *http.Request) {
 		a.mu.RLock()
 		defer a.mu.RUnlock()
-		writeJSON(w, map[string]any{"padBeforeSec": a.settings.PadBeforeSec, "padAfterSec": a.settings.PadAfterSec, "minFreeGB": a.settings.MinFreeGB,
+		writeJSON(w, map[string]any{"padBeforeSec": a.settings.PadBeforeSec, "padAfterSec": a.settings.PadAfterSec, "sportsPadAfterSec": a.settings.SportsPadAfterSec, "minFreeGB": a.settings.MinFreeGB,
 			"detectCommercials": a.settings.DetectCommercials, "convert": a.settings.Convert, "ffmpeg": ffmpegPath() != "",
 			"gpu": deviceExists("/dev/dri/renderD128")})
 	})
@@ -234,7 +235,18 @@ func (a *App) apiGuide(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) apiRecordings(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, a.withPosters(r, a.recs.all()))
+	writeJSON(w, a.withConflicts(a.withPosters(r, a.recs.all())))
+}
+
+// POST /api/recordings/{id}/alternative: a recording that won't get a tuner is recorded at the
+// later airing its conflict suggests instead.
+func (a *App) apiAlternative(w http.ResponseWriter, r *http.Request) {
+	got, err := a.moveToAlternative(r.PathValue("id"))
+	if err != nil {
+		fail(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, got)
 }
 
 // POST /api/recordings {"channelId": "...", "start": <unix>} records the show on at that time;
@@ -259,7 +271,11 @@ func (a *App) apiRecord(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.tick() // something on now starts right away
+	a.reportConflicts()
 	rec, _ = a.recs.get(rec.ID)
+	if c := a.conflicts()[rec.ID]; c != nil {
+		rec.Conflict = c
+	}
 	writeJSON(w, rec)
 }
 
@@ -335,6 +351,7 @@ func (a *App) apiAddRule(w http.ResponseWriter, r *http.Request) {
 	}
 	n := a.applyRules()
 	a.tick()
+	a.reportConflicts()
 	writeJSON(w, map[string]any{"rule": rule, "scheduled": n})
 }
 
@@ -345,6 +362,7 @@ func (a *App) apiSettings(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		PadBefore *int    `json:"padBeforeSec"`
 		PadAfter  *int    `json:"padAfterSec"`
+		Sports    *int    `json:"sportsPadAfterSec"`
 		MinFree   *int    `json:"minFreeGB"`
 		Detect    *bool   `json:"detectCommercials"`
 		Convert   *string `json:"convert"`
@@ -358,6 +376,10 @@ func (a *App) apiSettings(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "padding must be between 0 and 30 minutes")
 		return
 	}
+	if req.Sports != nil && (*req.Sports < 0 || *req.Sports > 3*3600) {
+		fail(w, 400, "extra time after sports must be between 0 and 3 hours")
+		return
+	}
 	if req.MinFree != nil && (*req.MinFree < 0 || *req.MinFree > 100000) {
 		fail(w, 400, "free space must be between 0 and 100000 GB")
 		return
@@ -369,6 +391,9 @@ func (a *App) apiSettings(w http.ResponseWriter, r *http.Request) {
 	if req.PadAfter != nil {
 		a.settings.PadAfterSec = *req.PadAfter
 	}
+	if req.Sports != nil {
+		a.settings.SportsPadAfterSec = *req.Sports
+	}
 	if req.MinFree != nil {
 		a.settings.MinFreeGB = *req.MinFree
 	}
@@ -378,7 +403,8 @@ func (a *App) apiSettings(w http.ResponseWriter, r *http.Request) {
 	if req.Convert != nil && (*req.Convert == "off" || *req.Convert == "gpu" || *req.Convert == "cpu") {
 		a.settings.Convert = *req.Convert
 	}
-	before, after := a.settings.PadBeforeSec, a.settings.PadAfterSec
+	before, after, sports := a.settings.PadBeforeSec, a.settings.PadAfterSec, a.settings.SportsPadAfterSec
+	cur := a.settings
 	a.mu.Unlock()
 	if err := a.saveSettings(); err != nil {
 		fail(w, 500, err.Error())
@@ -387,12 +413,13 @@ func (a *App) apiSettings(w http.ResponseWriter, r *http.Request) {
 	a.recs.mu.Lock()
 	for _, x := range a.recs.items {
 		if x.Status == "scheduled" {
-			x.PadBefore, x.PadAfter = before, after
+			x.PadBefore, x.PadAfter = before, padAfterFor(cur, x.Categories)
 		}
 	}
 	a.recs.mu.Unlock()
 	a.recs.save()
-	ev("RULE", "recordings now start %d s early and run %d s late", before, after)
+	ev("RULE", "recordings now start %d s early and run %d s late (%d min more for sports)", before, after, sports/60)
+	a.reportConflicts()
 	go a.cleanup()
 	a.mu.RLock()
 	minFree := a.settings.MinFreeGB
@@ -404,7 +431,7 @@ func (a *App) apiSettings(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	writeJSON(w, map[string]int{"padBeforeSec": before, "padAfterSec": after, "minFreeGB": minFree})
+	writeJSON(w, map[string]int{"padBeforeSec": before, "padAfterSec": after, "sportsPadAfterSec": sports, "minFreeGB": minFree})
 }
 
 // PUT /api/recordings/{id}/progress {"position": seconds, "watched": bool}

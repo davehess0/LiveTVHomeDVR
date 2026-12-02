@@ -35,6 +35,13 @@ func (t *Tuners) setLimits(m map[string]int) {
 	t.mu.Unlock()
 }
 
+// limit is how many tuners a source has (0: no limit).
+func (t *Tuners) limit(src string) int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.limits[src]
+}
+
 func (t *Tuners) inUse(src string) int {
 	n := 0
 	for _, l := range t.leases {

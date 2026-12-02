@@ -241,6 +241,7 @@ code { font-family: inherit; font-size: 13px; word-break: break-all; color: #d6d
           <span class="dim" style="font-size: 13px">Guide times are often a little off, so recordings start early and run late. Set both to 0 to stop exactly at the guide's times.</span>
           <label class="f">Start this many minutes early<input id="padb" type="number" min="0" max="30" step="0.5"></label>
           <label class="f">Keep recording this many minutes after the end<input id="pada" type="number" min="0" max="30" step="0.5"></label>
+          <label class="f">Games often run over: record sports events this many more minutes<input id="padsports" type="number" min="0" max="180" step="5"></label>
           <label class="f">Keep at least this many GB free (0 = off). When space runs low, the oldest recordings you've watched are deleted; unwatched ones never are.<input id="minfree" type="number" min="0" step="1"></label>
           <label style="display: flex; gap: 10px; align-items: center; font-size: 14px"><input type="checkbox" id="detect"> Find the commercial breaks in each recording, so players can skip them</label>
           <label class="f">Convert recordings to H.264 (about a third the size; the original is replaced once the copy is done)
@@ -474,7 +475,7 @@ function drawUpNext() {
   const up = state.recs.filter(r => r.status === 'scheduled').sort((a, b) => a.start - b.start).slice(0, 5);
   $('#upnext').innerHTML = up.map(r => `<div class="pill card" style="flex-direction: row; gap: 14px; align-items: center">
     <span class="mono dim" style="width: 84px; flex: none; font-size: 13px">${dayName(r.start)}<br>${hm(r.start)}</span>
-    <span style="min-width: 0"><b>${esc(r.title)}</b><br><span class="dim" style="font-size: 13px">${esc(r.channelNumber)} ${esc(r.channelName)}${r.ruleId ? ' · series' : ''}${r.episode ? ' · ' + esc(r.episode) : ''}</span></span></div>`).join('')
+    <span style="min-width: 0"><b>${esc(r.title)}</b>${r.conflict ? ' <span class="err">⚠ no free tuner</span>' : ''}<br><span class="dim" style="font-size: 13px">${esc(r.channelNumber)} ${esc(r.channelName)}${r.ruleId ? ' · series' : ''}${r.episode ? ' · ' + esc(r.episode) : ''}</span></span></div>`).join('')
     || '<span class="dim">Nothing scheduled.</span>';
 }
 function drawRecordings() {
@@ -482,7 +483,9 @@ function drawRecordings() {
     <div class="pill card" style="flex-direction: row; align-items: center; gap: 12px; flex-wrap: wrap">
       <div style="flex: 1 1 260px; min-width: 0"><b>${esc(r.title)}</b> <span class="dim">${esc(epline(r))}</span>
         <div class="mono dim" style="font-size: 12px">${dayName(r.start)} ${hm(r.start)}–${hm(r.end)} · ${esc(r.channelNumber)} ${esc(r.channelName)}${r.bytes ? ' · ' + size(r.bytes) : ''}${r.gaps ? ' · ' + r.gaps + ' gaps' : ''}${r.ruleId ? ' · series' : ''}${r.commercialsChecked ? ' · ' + (r.commercials || []).length + ' commercial breaks' : ''}${r.converted ? ' · H.264' : ''}${r.post ? ' · ' + esc(r.post) + '…' : ''}</div>
-        ${r.error ? `<div class="err">${esc(r.error)}</div>` : ''}</div>
+        ${r.error ? `<div class="err">${esc(r.error)}</div>` : ''}
+        ${r.conflict ? `<div class="err">⚠ Won't record: ${r.conflict.tuners === 1 ? 'the tuner is' : r.conflict.tuners === 2 ? 'both tuners are' : 'all ' + r.conflict.tuners + ' tuners are'} busy then with ${esc(r.conflict.with.join(', '))}.${r.conflict.also ? ` It's already set to record ${dayName(r.conflict.also.start)} ${hm(r.conflict.also.start)} on ${esc(r.conflict.also.channelNumber)}, so this one can go.` : r.conflict.alternative ? '' : ' No later airing found.'}</div>` : ''}</div>
+      ${r.conflict && r.conflict.alternative ? `<button class="btn" data-alt="${r.id}">Record ${dayName(r.conflict.alternative.start)} ${hm(r.conflict.alternative.start)} on ${esc(r.conflict.alternative.channelNumber)} instead</button>` : ''}
       ${(r.status === 'done' || r.status === 'recording') && r.bytes > 0 ? `<button class="btn" data-play="${r.id}">${r.position > 30 && !r.watched ? 'Resume' : 'Play'}</button>` : ''}
       ${r.status === 'recording' ? `<button class="btn stop" data-stop="${r.id}">Stop</button>` : ''}
       ${r.status === 'scheduled' ? `<button class="btn" data-del="${r.id}">Cancel</button>` : ''}
@@ -504,6 +507,11 @@ function drawRecordings() {
     const r = state.recs.find(x => x.id === b.dataset.play);
     const start = r.position > 30 && !r.watched ? r.position : 0;
     openPlayer({recordingId: r.id, start}, [r.title, r.episode].filter(Boolean).join(' · '), r);
+  });
+  document.querySelectorAll('#reclist [data-alt]').forEach(b => b.onclick = async () => {
+    try { const x = await api('/api/recordings/' + b.dataset.alt + '/alternative', {method: 'POST'});
+      toast(`${x.title}: recording ${dayName(x.start)} ${hm(x.start)} on ${x.channelNumber} instead`); } catch (err) { toast(err.message); }
+    refresh();
   });
   document.querySelectorAll('#reclist [data-stop]').forEach(b => b.onclick = async () => { await api('/api/recordings/' + b.dataset.stop, {method: 'DELETE'}); toast('Stopping'); setTimeout(refresh, 800); });
   document.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
@@ -715,9 +723,9 @@ $('#addm3u').onsubmit = async e => {
 };
 $('#padform').onsubmit = async e => {
   e.preventDefault();
-  try { const x = await api('/api/settings', {method: 'PUT', body: {padBeforeSec: Math.round($('#padb').value * 60), padAfterSec: Math.round($('#pada').value * 60), minFreeGB: Math.round(+$('#minfree').value),
+  try { const x = await api('/api/settings', {method: 'PUT', body: {padBeforeSec: Math.round($('#padb').value * 60), padAfterSec: Math.round($('#pada').value * 60), sportsPadAfterSec: Math.round($('#padsports').value * 60), minFreeGB: Math.round(+$('#minfree').value),
       detectCommercials: $('#detect').checked, convert: $('#convert').value}});
-    toast(`Recordings start ${x.padBeforeSec / 60} min early and run ${x.padAfterSec / 60} min late`); } catch (err) { toast(err.message); }
+    toast(`Recordings start ${x.padBeforeSec / 60} min early and run ${x.padAfterSec / 60} min late (sports ${x.sportsPadAfterSec / 60} min more)`); } catch (err) { toast(err.message); }
 };
 $('#addhdhr').onsubmit = async e => {
   e.preventDefault();
@@ -741,7 +749,7 @@ async function refresh() {
     if (tab === 'sources') {
       drawSources();
       if (document.activeElement?.closest('#padform') == null) {
-        const p = await api('/api/settings'); $('#padb').value = p.padBeforeSec / 60; $('#pada').value = p.padAfterSec / 60; $('#minfree').value = p.minFreeGB;
+        const p = await api('/api/settings'); $('#padb').value = p.padBeforeSec / 60; $('#pada').value = p.padAfterSec / 60; $('#padsports').value = (p.sportsPadAfterSec || 0) / 60; $('#minfree').value = p.minFreeGB;
         $('#detect').checked = p.detectCommercials; $('#convert').value = p.convert || 'off';
         $('#ffnote').textContent = !p.ffmpeg ? "This install has no ffmpeg, so these can't run." : p.convert === 'gpu' && !p.gpu
           ? 'No Intel graphics device found: add /dev/dri to the container (see the README).' : '';

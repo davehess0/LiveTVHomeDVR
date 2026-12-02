@@ -26,6 +26,8 @@ type Settings struct {
 	// Recordings start this early and end this late, so a show that starts or runs late isn't cut off.
 	PadBeforeSec int `json:"padBeforeSec"`
 	PadAfterSec  int `json:"padAfterSec"`
+	// Games often run over: sports events record this much longer on top of PadAfterSec.
+	SportsPadAfterSec int `json:"sportsPadAfterSec"`
 	// Look for HDHomeRun tuners on the network and add them as sources.
 	AutoHDHomeRun bool `json:"autoHdhomerun"`
 	// Keep at least this much space free (GB) by deleting the oldest watched recordings (0 = off).
@@ -37,7 +39,7 @@ type Settings struct {
 }
 
 func defaultSettings() Settings {
-	return Settings{PadBeforeSec: 60, PadAfterSec: 180, AutoHDHomeRun: true, MinFreeGB: 20, DetectCommercials: true, Convert: "off"}
+	return Settings{PadBeforeSec: 60, PadAfterSec: 180, SportsPadAfterSec: 3600, AutoHDHomeRun: true, MinFreeGB: 20, DetectCommercials: true, Convert: "off"}
 }
 
 // saveJSON writes a file in one step (write a temporary file, then rename), so a power cut never
