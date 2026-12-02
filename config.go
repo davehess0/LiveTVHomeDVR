@@ -36,6 +36,9 @@ type Settings struct {
 	// "cpu" = the processor).
 	DetectCommercials bool   `json:"detectCommercials"`
 	Convert           string `json:"convert"`
+	// Cut the commercials out of the file, where the stream itself marks them exactly (Pluto and
+	// services like it, see clips.go). Breaks found any other way are only marked for skipping.
+	CutCommercials bool `json:"cutCommercials"`
 }
 
 func defaultSettings() Settings {

@@ -25,6 +25,41 @@ type hub struct {
 	subs map[*sub]bool
 	pend []byte // received bytes that aren't a whole MPEG-TS packet yet
 	err  error  // why the stream ended (set before the subscribers' channels close)
+	// HLS: where each segment begins in the stream, and which clip it's from (see segmentMarker).
+	recv, sent int64 // bytes received, and handed on (in whole packets)
+	marks      []segMark
+}
+
+// segMark is one HLS segment's place in a hub's stream.
+type segMark struct {
+	off, n int64 // where it starts (bytes received before it) and its length
+	clip   string
+	dur    float64
+	at     time.Time // when it came
+}
+
+const maxMarks = 20000 // about a day of 5-second segments
+
+func (h *hub) markSegment(clip string, dur float64, n int64) {
+	h.mu.Lock()
+	h.marks = append(h.marks, segMark{off: h.recv - n, n: n, clip: clip, dur: dur, at: time.Now()})
+	if len(h.marks) > maxMarks {
+		h.marks = append([]segMark(nil), h.marks[len(h.marks)-maxMarks/2:]...)
+	}
+	h.mu.Unlock()
+}
+
+// marksFrom: the segments that began at or after a byte offset in the stream.
+func (h *hub) marksFrom(off int64) []segMark {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []segMark
+	for _, m := range h.marks {
+		if m.off >= off {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 // sub is one viewer or recording; it reads the stream from c, which closes when the stream ends
@@ -33,6 +68,7 @@ type sub struct {
 	c     chan []byte
 	kind  string // "live" or "record"
 	label string
+	from  int64 // where in the hub's stream it joined (bytes)
 }
 
 var hubs = struct {
@@ -81,6 +117,7 @@ func (a *App) join(ch *Channel, kind, label string) (*sub, *hub, error) {
 			continue
 		}
 		h.subs[s] = true
+		s.from = h.sent
 		h.mu.Unlock()
 		h.relabel()
 		return s, h, nil
@@ -117,9 +154,11 @@ var errNobody = errors.New("nobody on the channel any more")
 // joins part-way starts on a packet boundary.
 func (h *hub) Write(p []byte) (int, error) {
 	h.mu.Lock()
+	h.recv += int64(len(p))
 	h.pend = append(h.pend, p...)
 	n := len(h.pend) / 188 * 188
 	if n > 0 {
+		h.sent += int64(n)
 		chunk := make([]byte, n)
 		copy(chunk, h.pend[:n])
 		h.pend = append(h.pend[:0], h.pend[n:]...)

@@ -100,7 +100,7 @@ func (a *App) routes() http.Handler {
 		a.mu.RLock()
 		defer a.mu.RUnlock()
 		writeJSON(w, map[string]any{"padBeforeSec": a.settings.PadBeforeSec, "padAfterSec": a.settings.PadAfterSec, "sportsPadAfterSec": a.settings.SportsPadAfterSec, "minFreeGB": a.settings.MinFreeGB,
-			"detectCommercials": a.settings.DetectCommercials, "convert": a.settings.Convert, "ffmpeg": ffmpegPath() != "",
+			"detectCommercials": a.settings.DetectCommercials, "cutCommercials": a.settings.CutCommercials, "convert": a.settings.Convert, "ffmpeg": ffmpegPath() != "",
 			"gpu": deviceExists("/dev/dri/renderD128")})
 	})
 	m.HandleFunc("PUT /api/settings", a.apiSettings)
@@ -365,6 +365,7 @@ func (a *App) apiSettings(w http.ResponseWriter, r *http.Request) {
 		Sports    *int    `json:"sportsPadAfterSec"`
 		MinFree   *int    `json:"minFreeGB"`
 		Detect    *bool   `json:"detectCommercials"`
+		Cut       *bool   `json:"cutCommercials"`
 		Convert   *string `json:"convert"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<12)).Decode(&req); err != nil {
@@ -397,6 +398,9 @@ func (a *App) apiSettings(w http.ResponseWriter, r *http.Request) {
 	if req.MinFree != nil {
 		a.settings.MinFreeGB = *req.MinFree
 	}
+	if req.Cut != nil {
+		a.settings.CutCommercials = *req.Cut
+	}
 	if req.Detect != nil {
 		a.settings.DetectCommercials = *req.Detect
 	}
@@ -424,7 +428,7 @@ func (a *App) apiSettings(w http.ResponseWriter, r *http.Request) {
 	a.mu.RLock()
 	minFree := a.settings.MinFreeGB
 	a.mu.RUnlock()
-	if req.Detect != nil || req.Convert != nil { // recordings that the new choice applies to
+	if req.Detect != nil || req.Convert != nil || req.Cut != nil { // recordings that the new choice applies to
 		for _, x := range a.recs.all() {
 			if x.Status == "done" && a.needsPost(x) {
 				a.queuePost(x.ID)

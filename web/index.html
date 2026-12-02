@@ -244,6 +244,7 @@ code { font-family: inherit; font-size: 13px; word-break: break-all; color: #d6d
           <label class="f">Games often run over: record sports events this many more minutes<input id="padsports" type="number" min="0" max="180" step="5"></label>
           <label class="f">Keep at least this many GB free (0 = off). When space runs low, the oldest recordings you've watched are deleted; unwatched ones never are.<input id="minfree" type="number" min="0" step="1"></label>
           <label style="display: flex; gap: 10px; align-items: center; font-size: 14px"><input type="checkbox" id="detect"> Find the commercial breaks in each recording, so players can skip them</label>
+          <label style="display: flex; gap: 10px; align-items: center; font-size: 14px"><input type="checkbox" id="cutads"> Cut them out of the recording, where the channel marks its own ads (Pluto and similar IPTV): the ads and the padding's bits of other shows are removed for good</label>
           <label class="f">Convert recordings to H.264 (about a third the size; the original is replaced once the copy is done)
             <select id="convert" style="font: inherit; color: var(--fg); background: rgba(0,0,0,.25); border: 1px solid var(--edge); border-radius: 12px; padding: 9px 12px">
               <option value="off">Off: keep them as broadcast</option>
@@ -482,7 +483,7 @@ function drawRecordings() {
   const group = (title, list) => !list.length ? '' : `<h2 style="margin: 6px 0 2px">${title}</h2>` + list.map(r => `
     <div class="pill card" style="flex-direction: row; align-items: center; gap: 12px; flex-wrap: wrap">
       <div style="flex: 1 1 260px; min-width: 0"><b>${esc(r.title)}</b> <span class="dim">${esc(epline(r))}</span>
-        <div class="mono dim" style="font-size: 12px">${dayName(r.start)} ${hm(r.start)}–${hm(r.end)} · ${esc(r.channelNumber)} ${esc(r.channelName)}${r.bytes ? ' · ' + size(r.bytes) : ''}${r.gaps ? ' · ' + r.gaps + ' gaps' : ''}${r.ruleId ? ' · series' : ''}${r.commercialsChecked ? ' · ' + (r.commercials || []).length + ' commercial breaks' : ''}${r.converted ? ' · H.264' : ''}${r.post ? ' · ' + esc(r.post) + '…' : ''}</div>
+        <div class="mono dim" style="font-size: 12px">${dayName(r.start)} ${hm(r.start)}–${hm(r.end)} · ${esc(r.channelNumber)} ${esc(r.channelName)}${r.bytes ? ' · ' + size(r.bytes) : ''}${r.gaps ? ' · ' + r.gaps + ' gaps' : ''}${r.ruleId ? ' · series' : ''}${r.cut ? ' · commercials cut out' : r.commercialsChecked ? ' · ' + (r.commercials || []).length + ' commercial breaks' : ''}${r.converted ? ' · H.264' : ''}${r.post ? ' · ' + esc(r.post) + '…' : ''}</div>
         ${r.error ? `<div class="err">${esc(r.error)}</div>` : ''}
         ${r.conflict ? `<div class="err">⚠ Won't record: ${r.conflict.tuners === 1 ? 'the tuner is' : r.conflict.tuners === 2 ? 'both tuners are' : 'all ' + r.conflict.tuners + ' tuners are'} busy then with ${esc(r.conflict.with.join(', '))}.${r.conflict.also ? ` It's already set to record ${dayName(r.conflict.also.start)} ${hm(r.conflict.also.start)} on ${esc(r.conflict.also.channelNumber)}, so this one can go.` : r.conflict.alternative ? '' : ' No later airing found.'}</div>` : ''}</div>
       ${r.conflict && r.conflict.alternative ? `<button class="btn" data-alt="${r.id}">Record ${dayName(r.conflict.alternative.start)} ${hm(r.conflict.alternative.start)} on ${esc(r.conflict.alternative.channelNumber)} instead</button>` : ''}
@@ -652,7 +653,7 @@ async function closePlayer() {
   $('#player').hidden = true;
   if (p) {
     if (p.rec && v.currentTime > 5) { // where you stopped, so Live TV Home and the page can resume
-      const pos = Math.round(p.start + v.currentTime), len = (p.rec.end + p.rec.padAfter) - (p.rec.start - p.rec.padBefore);
+      const pos = Math.round(p.start + v.currentTime), len = p.rec.duration || (p.rec.end + p.rec.padAfter) - (p.rec.start - p.rec.padBefore);
       api('/api/recordings/' + p.rec.id + '/progress', {method: 'PUT', body: {position: pos, watched: pos > len * 0.9}}).catch(() => {});
     }
     if (p.hls) p.hls.destroy();
@@ -724,7 +725,7 @@ $('#addm3u').onsubmit = async e => {
 $('#padform').onsubmit = async e => {
   e.preventDefault();
   try { const x = await api('/api/settings', {method: 'PUT', body: {padBeforeSec: Math.round($('#padb').value * 60), padAfterSec: Math.round($('#pada').value * 60), sportsPadAfterSec: Math.round($('#padsports').value * 60), minFreeGB: Math.round(+$('#minfree').value),
-      detectCommercials: $('#detect').checked, convert: $('#convert').value}});
+      detectCommercials: $('#detect').checked, cutCommercials: $('#cutads').checked, convert: $('#convert').value}});
     toast(`Recordings start ${x.padBeforeSec / 60} min early and run ${x.padAfterSec / 60} min late (sports ${x.sportsPadAfterSec / 60} min more)`); } catch (err) { toast(err.message); }
 };
 $('#addhdhr').onsubmit = async e => {
@@ -750,7 +751,7 @@ async function refresh() {
       drawSources();
       if (document.activeElement?.closest('#padform') == null) {
         const p = await api('/api/settings'); $('#padb').value = p.padBeforeSec / 60; $('#pada').value = p.padAfterSec / 60; $('#padsports').value = (p.sportsPadAfterSec || 0) / 60; $('#minfree').value = p.minFreeGB;
-        $('#detect').checked = p.detectCommercials; $('#convert').value = p.convert || 'off';
+        $('#detect').checked = p.detectCommercials; $('#cutads').checked = !!p.cutCommercials; $('#convert').value = p.convert || 'off';
         $('#ffnote').textContent = !p.ffmpeg ? "This install has no ffmpeg, so these can't run." : p.convert === 'gpu' && !p.gpu
           ? 'No Intel graphics device found: add /dev/dri to the container (see the README).' : '';
       }

@@ -39,6 +39,37 @@ type hlsSegment struct {
 	uri string
 	key *hlsKey   // AES-128 encrypted (nil: not encrypted)
 	at  time.Time // when it starts (#EXT-X-PROGRAM-DATE-TIME), if the playlist says
+	dur float64   // its length in seconds (#EXTINF)
+}
+
+// segmentMarker is told about each HLS segment as it's written: which clip it's from (see clipOf),
+// its length, and how many bytes went out. The hub keeps these, so a recording knows which parts of
+// its file are the show and which are ads stitched in by the provider (see clips.go).
+type segmentMarker interface {
+	markSegment(clip string, dur float64, n int64)
+}
+
+// clipOf names the clip a segment belongs to, from its address. Pluto's segments say so outright
+// (".../clip/<id>_South_Park_Fat_Camp_S4E415/..."); otherwise it's the segment's folder, marked
+// "dir:" (Pluto's ads come from folders shared by many ads, so they never pass for a show).
+func clipOf(u string) string {
+	if i := strings.IndexAny(u, "?#"); i >= 0 {
+		u = u[:i]
+	}
+	if i := strings.Index(u, "/clip/"); i >= 0 {
+		rest := u[i+len("/clip/"):]
+		if j := strings.IndexByte(rest, '/'); j >= 0 {
+			rest = rest[:j]
+		}
+		return rest
+	}
+	if i := strings.Index(u, "://"); i >= 0 {
+		u = u[i+3:]
+	}
+	if j := strings.LastIndexByte(u, '/'); j >= 0 {
+		u = u[:j]
+	}
+	return "dir:" + u
 }
 
 // hlsKey: a segment's AES-128 key (#EXT-X-KEY): where to get it, and its IV if the playlist gives
@@ -157,7 +188,7 @@ func parseHLS(body string, base *url.URL) hlsPlaylist {
 				p.variants = append(p.variants, hlsVariant{uri: resolve(base, line), bandwidth: pendingBW, audio: pendingAudio})
 				pendingBW = -1
 			} else {
-				p.segments = append(p.segments, hlsSegment{seq: seq, uri: resolve(base, line), key: key, at: clock})
+				p.segments = append(p.segments, hlsSegment{seq: seq, uri: resolve(base, line), key: key, at: clock, dur: dur})
 				if !clock.IsZero() {
 					clock = clock.Add(time.Duration(dur * float64(time.Second)))
 				}
@@ -370,6 +401,7 @@ func copyHLS(ctx context.Context, body string, base *url.URL, w io.Writer, onByt
 	lastNew := time.Now()
 	told := false // the event log has been told what the segments look like
 	tw := &trackWriter{w: w}
+	marker, _ := w.(segmentMarker)
 	for ctx.Err() == nil {
 		if p.initURI != "" && p.initURI != initDone {
 			n, err := copySegment(ctx, p.initURI, tw)
@@ -424,6 +456,9 @@ func copyHLS(ctx context.Context, body string, base *url.URL, w io.Writer, onByt
 				lastNew = time.Now()
 				if onBytes != nil {
 					onBytes(n)
+				}
+				if marker != nil {
+					marker.markSegment(clipOf(s.uri), s.dur, n)
 				}
 			}
 		}
@@ -569,6 +604,9 @@ func copyHLSWithAudio(ctx context.Context, p hlsPlaylist, base *url.URL, audioUR
 			lastNew = time.Now()
 			if onBytes != nil {
 				onBytes(int64(len(out)))
+			}
+			if marker, ok := w.(segmentMarker); ok {
+				marker.markSegment(clipOf(s.uri), s.dur, int64(len(out)))
 			}
 		}
 		if p.ended {

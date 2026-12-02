@@ -52,6 +52,12 @@ type Recording struct {
 	Bytes  int64  `json:"bytes"`
 	Gaps   int    `json:"gaps,omitempty"` // times the stream broke off and was picked up again
 
+	// HLS recordings: which clip each part of the file came from (see clips.go), so the provider's
+	// stitched-in ads (Pluto's) are known exactly. Cut: the ads have been cut out of the file.
+	Clips    []ClipRun `json:"clips,omitempty"`
+	Cut      bool      `json:"cut,omitempty"`
+	Duration float64   `json:"duration,omitempty"` // the file's length in seconds, once it's known to differ from the guide's
+
 	Position int64 `json:"position,omitempty"` // where playback stopped (seconds)
 	Watched  bool  `json:"watched,omitempty"`
 	Created  int64 `json:"created"`
@@ -336,6 +342,10 @@ func (a *App) record(ctx context.Context, r Recording) {
 			a.recs.update(r.ID, func(x *Recording) { x.Gaps++ })
 		}
 		started = true
+		fileBase := int64(0) // where this stretch begins in the file
+		if st, serr := f.Stat(); serr == nil {
+			fileBase = st.Size()
+		}
 		err := drain(ctx, s, h, func(b []byte) error {
 			if _, err := f.Write(b); err != nil {
 				return err
@@ -351,6 +361,9 @@ func (a *App) record(ctx context.Context, r Recording) {
 			return nil
 		})
 		h.leave(s)
+		if marks := h.marksFrom(s.from); len(marks) > 0 { // which clip each part of it came from
+			a.recs.update(r.ID, func(x *Recording) { x.Clips = addClipRuns(x.Clips, marks, s.from, fileBase) })
+		}
 		if err == nil {
 			err = errors.New("stopped")
 		}

@@ -61,14 +61,42 @@ func (a *App) postLoop(ctx context.Context) {
 }
 
 // commercialsVersion: the commercial detector's version. Recordings checked by an older one are
-// checked again (2: odd-length promos don't split a break; one-frame black with a logo counts).
-const commercialsVersion = 2
+// checked again (2: odd-length promos don't split a break; one-frame black with a logo counts;
+// 3: Comskip). Without Comskip installed the built-in detector is version 2, so nothing is checked
+// again for no reason.
+const commercialsVersion = 3
+
+func detectorVersion() int {
+	if comskipPath() == "" {
+		return 2
+	}
+	return commercialsVersion
+}
+
+// comskipPath is Comskip's location ("" if this install has none; the Docker image has it).
+func comskipPath() string {
+	if p := os.Getenv("DVR_COMSKIP"); p != "" {
+		return p
+	}
+	p, _ := exec.LookPath("comskip")
+	return p
+}
 
 func (a *App) needsPost(r Recording) bool {
 	a.mu.RLock()
 	detect, convert := a.settings.DetectCommercials, a.settings.Convert
 	a.mu.RUnlock()
-	return (detect && r.CommercialsVersion < commercialsVersion) || (convert != "" && convert != "off" && !r.Converted)
+	return (detect && r.CommercialsVersion < detectorVersion()) || (convert != "" && convert != "off" && !r.Converted) ||
+		(detect && a.wantsCut(r))
+}
+
+// wantsCut: cutting is on, and this recording has the stream's own ad markers and hasn't been cut
+// or converted yet (the markers are byte positions in the original file).
+func (a *App) wantsCut(r Recording) bool {
+	a.mu.RLock()
+	cut := a.settings.CutCommercials
+	a.mu.RUnlock()
+	return cut && len(r.Clips) > 1 && !r.Cut && !r.Converted
 }
 
 func (a *App) postProcess(ctx context.Context, id string) {
@@ -97,21 +125,70 @@ func (a *App) postProcess(ctx context.Context, id string) {
 	detect, convert := a.settings.DetectCommercials, a.settings.Convert
 	a.mu.RUnlock()
 
-	if detect && r.CommercialsVersion < commercialsVersion {
+	// The stream's own markers (Pluto): exact, so the ads can be cut out, not just skipped.
+	fromClips := false
+	if detect && (r.CommercialsVersion < detectorVersion() || a.wantsCut(r)) && len(r.Clips) > 1 {
+		if plan, ok := planShow(r, fileSize(path)); ok {
+			fromClips = true
+			if a.wantsCut(r) {
+				a.recs.update(id, func(x *Recording) { x.Post = "Cutting out the commercials" })
+				n, err := cutToShow(path, r.Clips, plan.keep)
+				if err != nil {
+					ev("WARN", "%s: couldn't cut the commercials out (%v) · the recording is as it was", r.Title, err)
+					a.recs.update(id, func(x *Recording) {
+						x.Post, x.CommercialsChecked, x.Commercials = "", true, plan.breaks
+						x.CommercialsVersion = detectorVersion()
+					})
+				} else {
+					a.recs.update(id, func(x *Recording) {
+						x.Post, x.Cut, x.Bytes, x.Duration = "", true, n, plan.showSec
+						x.CommercialsChecked, x.Commercials, x.CommercialsVersion = true, nil, detectorVersion()
+						x.Position = 0
+					})
+					ev("DONE", "%s %s · cut out %d stretches of ads and padding (%s), %s of the show kept", r.Title, r.Episode,
+						plan.pieces, fmtDur(plan.cutSec), fmtDur(plan.showSec))
+				}
+			} else {
+				a.recs.update(id, func(x *Recording) {
+					x.Post, x.CommercialsChecked, x.Commercials = "", true, plan.breaks
+					x.CommercialsVersion = detectorVersion()
+				})
+				ev("DONE", "%s %s · %d stretches of ads and padding marked from the stream (%s), %s of the show", r.Title, r.Episode,
+					plan.pieces, fmtDur(plan.cutSec), fmtDur(plan.showSec))
+			}
+			a.recs.save()
+		}
+	}
+
+	if detect && r.CommercialsVersion < detectorVersion() && !fromClips {
 		a.recs.update(id, func(x *Recording) { x.Post = "Finding commercials" })
 		t0 := time.Now()
-		breaks, stats, err := detectCommercials(ctx, ff, path)
+		var breaks [][2]float64
+		var stats fmt.Stringer
+		var err error
+		if cs := comskipPath(); cs != "" {
+			breaks, err = comskipBreaks(ctx, cs, path)
+			stats = comskipStats{}
+			if err != nil && ctx.Err() == nil {
+				ev("WARN", "%s: Comskip didn't finish (%v) · using the built-in detector", r.Title, err)
+			}
+		}
+		if comskipPath() == "" || (err != nil && ctx.Err() == nil) {
+			var ds detectStats
+			breaks, ds, err = detectCommercials(ctx, ff, path)
+			stats = ds
+		}
 		if ctx.Err() != nil {
 			return
 		}
 		a.recs.update(id, func(x *Recording) {
 			x.Post, x.CommercialsChecked, x.Commercials = "", true, breaks
-			x.CommercialsVersion = commercialsVersion
+			x.CommercialsVersion = detectorVersion()
 		})
 		if err != nil {
 			ev("WARN", "%s: couldn't look for commercials (%v)", r.Title, err)
 		} else {
-			ev("DONE", "%s %s · %d commercial breaks found in %s (%s moments)", r.Title, r.Episode, len(breaks),
+			ev("DONE", "%s %s · %d commercial breaks found in %s (%s)", r.Title, r.Episode, len(breaks),
 				time.Since(t0).Round(time.Second), stats)
 		}
 		a.recs.save()
@@ -180,7 +257,7 @@ var (
 type detectStats struct{ blacks, silences, both int }
 
 func (d detectStats) String() string {
-	return fmt.Sprintf("%d black, %d silent, %d both", d.blacks, d.silences, d.both)
+	return fmt.Sprintf("%d black, %d silent, %d both moments", d.blacks, d.silences, d.both)
 }
 
 func detectCommercials(ctx context.Context, ff, path string) ([][2]float64, detectStats, error) {
@@ -385,4 +462,13 @@ func (l *limitedWriter) Write(p []byte) (int, error) {
 func deviceExists(p string) bool {
 	_, err := os.Stat(p)
 	return err == nil
+}
+
+// fmtDur: "6 min 40 s", "45 s".
+func fmtDur(sec float64) string {
+	s := int(sec + 0.5)
+	if s < 60 {
+		return fmt.Sprintf("%d s", s)
+	}
+	return fmt.Sprintf("%d min %d s", s/60, s%60)
 }
