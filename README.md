@@ -243,6 +243,7 @@ Settings and the recordings list are kept in `/config`, so they survive updates.
 | `DVR_RECORDINGS` | `/recordings` | Where recordings are saved |
 | `DVR_DNS` | (system) | `host:53`, a DNS server to use on systems without `/etc/resolv.conf` |
 | `SENTRY_DSN` | the developer's project | Where error reports go (see below). `off` turns them off; a DSN of your own sends them to your Sentry project. |
+| `DVR_USAGE` | on | `off` stops the daily anonymous usage summary (see below), keeping error reports. |
 
 Recording start and end padding is set on the web page (**Sources → Recording times**) and kept in `/config/settings.json`. Series are kept in `/config/rules.json`.
 
@@ -253,6 +254,8 @@ Guide pictures are often wide or square, so they crop badly on poster tiles. Whe
 ## Error reports
 
 The server sends crashes, the event log's lines and its warnings to the developer's [Sentry](https://sentry.io) project, plus a sample of API request timings, so problems can be found and fixed. Before anything is sent, every web address is cut to its host (`http://provider.example.com/…`), so IPTV usernames and passwords, tokens and API keys stay on your server. Request headers and cookies aren't sent. To turn it off, set `SENTRY_DSN=off` in the compose file's `environment:` section.
+
+Once a day it also sends an anonymous usage summary: the version and processor type, how many sources of each kind, channels, recordings and series rules there are, which post-processing settings are on, and how many event-log lines of each kind (live streams, scheduled, done, warnings) there were that day. No names, titles, addresses or keys. Installs are told apart by a random ID made on first start (`install-id` in the config folder). To turn just this off, set `DVR_USAGE=off`.
 
 ## Troubleshooting
 

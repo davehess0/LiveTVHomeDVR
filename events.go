@@ -31,6 +31,7 @@ func ev(kind, format string, args ...any) {
 		events.list = events.list[len(events.list)-maxEvents:]
 	}
 	events.Unlock()
+	countEvent(kind)
 	report(kind, text)
 }
 
