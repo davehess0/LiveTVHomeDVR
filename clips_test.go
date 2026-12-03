@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
+	"strings"
 	"os"
 	"path/filepath"
 	"testing"
@@ -24,6 +26,12 @@ func TestClipOf(t *testing.T) {
 	}
 	if c := clipOf(ad1); c == clipOf(act1) || c[:4] != "dir:" {
 		t.Errorf("an ad: %q, want a folder, not the show's clip", c)
+	}
+	// Pluto's newer ad addresses: a folder per segment, after the ad's name.
+	a1 := "https://siloh-ns1.plutotv.net/mp4/v1/c(ts)/h(default)/max(6)/rev(1)/p(818%2F6b0e7e8185e0342a0168b955%2F720p%2F20261201_080001_917253863_x_f202233a%2Fvideo_2400.mp4)/id3(p=clik,id=6b0e7e8185e0342a0168b955)/head(0-1299)/frag(1299-1424789)/sign/v1/Os7NPCeGeBPXRIPvtSoOkvxHa_VsXB1E4QC9IUnb-uo=/seg.ts"
+	a2 := "https://siloh-ns1.plutotv.net/mp4/v1/c(ts)/h(default)/max(6)/rev(1)/p(818%2F6b0e7e8185e0342a0168b955%2F720p%2F20261201_080001_917253863_x_f202233a%2Fvideo_2400.mp4)/id3(p=clik,id=6b0e7e8185e0342a0168b955)/head(0-1299)/frag(1426088-1478713)/sign/v1/6D2nUVXsTB43wZEj_LH_Qqb19rZRv4CiZpCIDi2ccwM=/seg.ts"
+	if a, b := clipOf(a1), clipOf(a2); a != b || !strings.HasSuffix(a, "video_2400.mp4)") {
+		t.Errorf("one ad's segments: %q and %q, want the same, ending at the ad's name", a, b)
 	}
 	if clipOf(prev) == clipOf(act1) {
 		t.Error("the previous episode should be a different clip")
@@ -117,4 +125,36 @@ func TestPlanShow(t *testing.T) {
 			t.Errorf("show %.0f s (ok %v), want both episodes, 2600 s", p.showSec, ok)
 		}
 	})
+}
+
+// A South Park recording from Pluto (Dec 2026), whose ads came with a folder per segment: before
+// clipOf named the ad, 44 "clips" in 59 runs looked like a stream with no clips, and the recording
+// went to Comskip instead (which a clock jumping between ads and show threw completely).
+func TestPlanShowPlutoAdsDec2026(t *testing.T) {
+	b, err := os.ReadFile("testdata/pluto-ads-dec2026.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r Recording
+	if err := json.Unmarshal(b, &r); err != nil {
+		t.Fatal(err)
+	}
+	for i, c := range r.Clips { // as clipOf names them now
+		if rest, ok := strings.CutPrefix(c.Clip, "dir:"); ok {
+			r.Clips[i].Clip = clipOf("https://" + rest + "/seg.ts")
+		}
+	}
+	p, ok := planShow(r, r.Clips[len(r.Clips)-1].To)
+	if !ok {
+		t.Fatal("should plan from the clips")
+	}
+	// The episode's acts (about 20 minutes); not the next episode in the padding, nor the ads.
+	if p.showSec < 1200 || p.showSec > 1250 {
+		t.Errorf("show: %.0f s, want the episode's 1224 s", p.showSec)
+	}
+	for i, c := range r.Clips {
+		if p.keep[i] != strings.Contains(c.Clip, "A_Very_Crappy_Christmas") {
+			t.Errorf("run %d (%s): keep %v", i, c.Clip[:40], p.keep[i])
+		}
+	}
 }

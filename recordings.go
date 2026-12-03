@@ -44,6 +44,7 @@ type Recording struct {
 	CommercialsChecked bool         `json:"commercialsChecked,omitempty"`
 	CommercialsVersion int          `json:"commercialsVersion,omitempty"` // which detector looked (see commercialsVersion)
 	Converted          bool         `json:"converted,omitempty"`
+	AlreadyH264        bool         `json:"alreadyH264,omitempty"` // nothing to convert (IPTV is usually H.264 already)
 	Post               string       `json:"post,omitempty"`
 
 	Status string `json:"status"` // scheduled · recording · done · failed

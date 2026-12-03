@@ -86,7 +86,7 @@ func (a *App) needsPost(r Recording) bool {
 	a.mu.RLock()
 	detect, convert := a.settings.DetectCommercials, a.settings.Convert
 	a.mu.RUnlock()
-	return (detect && r.CommercialsVersion < detectorVersion()) || (convert != "" && convert != "off" && !r.Converted) ||
+	return (detect && r.CommercialsVersion < detectorVersion()) || (convert != "" && convert != "off" && !r.Converted && !r.AlreadyH264) ||
 		(detect && a.wantsCut(r))
 }
 
@@ -181,6 +181,7 @@ func (a *App) postProcess(ctx context.Context, id string) {
 		if ctx.Err() != nil {
 			return
 		}
+		breaks = saneBreaks(breaks, float64(r.End-r.Start)+float64(r.PadBefore+r.PadAfter))
 		a.recs.update(id, func(x *Recording) {
 			x.Post, x.CommercialsChecked, x.Commercials = "", true, breaks
 			x.CommercialsVersion = detectorVersion()
@@ -194,8 +195,15 @@ func (a *App) postProcess(ctx context.Context, id string) {
 		a.recs.save()
 	}
 
-	if convert != "" && convert != "off" && !r.Converted {
+	if convert != "" && convert != "off" && !r.Converted && !r.AlreadyH264 {
 		if missing() {
+			return
+		}
+		// IPTV (Pluto and most others) is H.264 already: converting would only lose quality, and a
+		// stream with ads stitched in can mix stream layouts that ffmpeg won't write back out.
+		if probeH264(ctx, ff, path, "") {
+			a.recs.update(id, func(x *Recording) { x.AlreadyH264 = true })
+			a.recs.save()
 			return
 		}
 		a.recs.update(id, func(x *Recording) { x.Post = "Converting to H.264" })

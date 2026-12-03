@@ -78,6 +78,23 @@ func comskipBreaks(ctx context.Context, comskip, path string) ([][2]float64, err
 	return parseEDL(f), nil
 }
 
+// maxBreakSec: no real commercial break is longer. A detector reporting one has been thrown by the
+// file's timestamps (a stream whose clock jumps between stitched-in pieces).
+const maxBreakSec = 15 * 60
+
+// saneBreaks drops breaks that can't be real: longer than maxBreakSec, or past the end of a
+// recording about lengthSec long (with a few minutes' allowance for a late finish).
+func saneBreaks(breaks [][2]float64, lengthSec float64) [][2]float64 {
+	var out [][2]float64
+	for _, b := range breaks {
+		if b[0] < 0 || b[1]-b[0] > maxBreakSec || (lengthSec > 0 && b[1] > lengthSec+5*60) {
+			continue
+		}
+		out = append(out, b)
+	}
+	return out
+}
+
 // parseEDL reads an edit list ("start end action" per line, in seconds) into breaks, in order.
 func parseEDL(r io.Reader) [][2]float64 {
 	var out [][2]float64

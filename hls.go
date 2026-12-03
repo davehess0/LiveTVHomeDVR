@@ -69,6 +69,13 @@ func clipOf(u string) string {
 	if j := strings.LastIndexByte(u, '/'); j >= 0 {
 		u = u[:j]
 	}
+	// Pluto's ads (since Dec 2026) put every segment in its own folder after the ad's name:
+	// ".../p(<the ad's file>)/id3(...)/head(0-1299)/frag(1299-1424789)/sign/...". The ad is p(...).
+	if i := strings.Index(u, "/p("); i >= 0 {
+		if j := strings.IndexByte(u[i+1:], '/'); j >= 0 {
+			u = u[:i+1+j]
+		}
+	}
 	return "dir:" + u
 }
 

@@ -105,7 +105,7 @@ func (a *App) apiWatch(w http.ResponseWriter, r *http.Request) {
 		}
 		in.url = filepath.Join(a.recDir, rec.File)
 		in.seek = req.Start
-		in.h264 = rec.Converted || probeH264(r.Context(), ff, in.url, "")
+		in.h264 = rec.Converted || rec.AlreadyH264 || probeH264(r.Context(), ff, in.url, "")
 		what = strings.TrimSpace(rec.Title + " " + rec.Episode)
 	default:
 		fail(w, 400, "say which channel or recording")
