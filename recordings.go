@@ -59,6 +59,11 @@ type Recording struct {
 	Cut      bool      `json:"cut,omitempty"`
 	Duration float64   `json:"duration,omitempty"` // the file's length in seconds, once it's known to differ from the guide's
 
+	// The video's frame rate (0 if ffmpeg couldn't tell), so a player can switch the TV's refresh
+	// rate before the picture starts rather than a few seconds in.
+	FrameRate        float64 `json:"frameRate,omitempty"`
+	FrameRateChecked bool    `json:"frameRateChecked,omitempty"`
+
 	Position int64 `json:"position,omitempty"` // where playback stopped (seconds)
 	Watched  bool  `json:"watched,omitempty"`
 	Created  int64 `json:"created"`

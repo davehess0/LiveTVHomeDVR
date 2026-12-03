@@ -87,7 +87,7 @@ func (a *App) needsPost(r Recording) bool {
 	detect, convert := a.settings.DetectCommercials, a.settings.Convert
 	a.mu.RUnlock()
 	return (detect && r.CommercialsVersion < detectorVersion()) || (convert != "" && convert != "off" && !r.Converted && !r.AlreadyH264) ||
-		(detect && a.wantsCut(r))
+		(detect && a.wantsCut(r)) || !r.FrameRateChecked
 }
 
 // wantsCut: cutting is on, and this recording has the stream's own ad markers and hasn't been cut
@@ -124,6 +124,15 @@ func (a *App) postProcess(ctx context.Context, id string) {
 	a.mu.RLock()
 	detect, convert := a.settings.DetectCommercials, a.settings.Convert
 	a.mu.RUnlock()
+
+	if !r.FrameRateChecked {
+		fps := frameRate(ctx, ff, path)
+		if ctx.Err() != nil {
+			return
+		}
+		a.recs.update(id, func(x *Recording) { x.FrameRate, x.FrameRateChecked = fps, true })
+		a.recs.save()
+	}
 
 	// The stream's own markers (Pluto): exact, so the ads can be cut out, not just skipped.
 	fromClips := false
@@ -450,6 +459,27 @@ func mediaDuration(ctx context.Context, ff, path string) float64 {
 	mi, _ := strconv.ParseFloat(m[2], 64)
 	s, _ := strconv.ParseFloat(m[3], 64)
 	return h*3600 + mi*60 + s
+}
+
+// frameRate is the video's frame rate, from ffmpeg's description of the file (0 if unknown).
+func frameRate(ctx context.Context, ff, path string) float64 {
+	c, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	b, _ := exec.CommandContext(c, ff, "-hide_banner", "-nostdin", "-i", path).CombinedOutput()
+	return parseFrameRate(string(b))
+}
+
+// fpsRe: the first video stream's "NN fps" ("29.97 fps", "30 fps"). A stream with ads stitched in
+// can list more than one video stream; the first is the one the file starts with.
+var fpsRe = regexp.MustCompile(`(?m)^\s*Stream #\d+:\d+[^:\n]*: Video: [^\n]*?(\d+(?:\.\d+)?) fps\b`)
+
+func parseFrameRate(ffmpegOut string) float64 {
+	m := fpsRe.FindStringSubmatch(ffmpegOut)
+	if m == nil {
+		return 0
+	}
+	f, _ := strconv.ParseFloat(m[1], 64)
+	return f
 }
 
 type limitedWriter struct {

@@ -31,3 +31,23 @@ func TestSaneBreaks(t *testing.T) {
 		}
 	}
 }
+
+func TestParseFrameRate(t *testing.T) {
+	cases := []struct {
+		out  string
+		want float64
+	}{
+		{"Input #0, mpegts, from 'x.ts':\n  Duration: 00:35:01.20, start: 1.4, bitrate: 2100 kb/s\n" +
+			"  Program 1\n    Stream #0:0[0x102]: Video: h264 (High) ([27][0][0][0] / 0x001B), yuv420p(tv, bt709, progressive), 1280x720 [SAR 1:1 DAR 16:9], 29.97 fps, 29.97 tbr, 90k tbn\n" +
+			"    Stream #0:1[0x101](und): Audio: aac (LC), 48000 Hz, stereo, fltp\n" +
+			"    Stream #0:2[0x100]: Video: h264 (Main), yuv420p, 1920x1080, 30 fps, 30 tbr, 90k tbn\n", 29.97},
+		{"  Stream #0:0: Video: mpeg2video (Main), yuv420p(tv, top first), 1920x1080 [SAR 1:1 DAR 16:9], 59.94 fps, 59.94 tbr, 90k tbn\n", 59.94},
+		{"  Stream #0:0[0x100]: Video: h264, none, 90k tbn\n  Stream #0:1: Audio: aac, 48000 Hz, 25 fps\n", 0},
+		{"No such file or directory\n", 0},
+	}
+	for _, c := range cases {
+		if got := parseFrameRate(c.out); got != c.want {
+			t.Errorf("parseFrameRate(%q) = %v, want %v", c.out, got, c.want)
+		}
+	}
+}
