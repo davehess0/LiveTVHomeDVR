@@ -87,7 +87,7 @@ func (a *App) needsPost(r Recording) bool {
 	detect, convert := a.settings.DetectCommercials, a.settings.Convert
 	a.mu.RUnlock()
 	return (detect && r.CommercialsVersion < detectorVersion()) || (convert != "" && convert != "off" && !r.Converted && !r.AlreadyH264) ||
-		(detect && a.wantsCut(r)) || !r.FrameRateChecked
+		(detect && a.wantsCut(r)) || !r.FrameRateChecked || (r.Cut && !r.Restamped)
 }
 
 // wantsCut: cutting is on, and this recording has the stream's own ad markers and hasn't been cut
@@ -167,6 +167,33 @@ func (a *App) postProcess(ctx context.Context, id string) {
 			}
 			a.recs.save()
 		}
+	}
+
+	// A cut recording is the show's pieces back to back, and Pluto starts each piece's clock again
+	// from about 0: a player reading the file sees time jump back every few minutes. It works out
+	// the length from the first and last timestamps (a two-hour film came out as 5 minutes) and
+	// stops there. ffmpeg rewrites the timestamps to run straight through, without re-encoding.
+	if cur, ok := a.recs.get(id); ok && cur.Cut && !cur.Restamped {
+		if missing() {
+			return
+		}
+		a.recs.update(id, func(x *Recording) { x.Post = "Fixing the timestamps" })
+		err := restampTS(ctx, ff, path)
+		if ctx.Err() != nil {
+			return
+		}
+		a.recs.update(id, func(x *Recording) {
+			x.Post, x.Restamped = "", true // once either way: a file ffmpeg can't remux won't do better next time
+			if err == nil {
+				x.Bytes = fileSize(path)
+			}
+		})
+		if err != nil {
+			ev("WARN", "%s %s: couldn't fix the timestamps after cutting (%v) · players may stop early", r.Title, r.Episode, err)
+		} else {
+			ev("DONE", "%s %s · timestamps fixed after cutting", r.Title, r.Episode)
+		}
+		a.recs.save()
 	}
 
 	if detect && r.CommercialsVersion < detectorVersion() && !fromClips {
@@ -444,6 +471,30 @@ func convertH264(ctx context.Context, ff, path, mode string, progress func(int))
 	}
 	if n := fileSize(out); n == 0 || n < fileSize(path)/50 {
 		return errors.New("ffmpeg made an almost empty file")
+	}
+	return os.Rename(out, path)
+}
+
+// restampTS rewrites an MPEG-TS file's timestamps to run on without jumps, copying the video and
+// audio as they are. ffmpeg treats a jump of more than 10 s in a TS input as a discontinuity and
+// carries the clock on across it. The original is replaced only once the new file is complete.
+func restampTS(ctx context.Context, ff, path string) error {
+	out := path + ".restamp.tmp"
+	defer os.Remove(out)
+	cmd := lowPriority(ctx, ff, "-hide_banner", "-nostdin", "-y", "-i", path,
+		"-map", "0:v:0", "-map", "0:a?", "-c", "copy", "-f", "mpegts", out)
+	var errText strings.Builder
+	cmd.Stderr = &limitedWriter{b: &errText, max: 8 << 10}
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(errText.String())
+		if i := strings.LastIndex(msg, "\n"); i >= 0 {
+			msg = msg[i+1:]
+		}
+		return fmt.Errorf("ffmpeg: %v · %s", err, msg)
+	}
+	// Remuxing changes the size a little (its own tables and padding), never by much.
+	if n, was := fileSize(out), fileSize(path); n < was*8/10 || n > was*12/10 {
+		return fmt.Errorf("ffmpeg made a file of %d bytes from %d", n, was)
 	}
 	return os.Rename(out, path)
 }

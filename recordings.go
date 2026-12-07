@@ -57,7 +57,9 @@ type Recording struct {
 	// stitched-in ads (Pluto's) are known exactly. Cut: the ads have been cut out of the file.
 	Clips    []ClipRun `json:"clips,omitempty"`
 	Cut      bool      `json:"cut,omitempty"`
-	Duration float64   `json:"duration,omitempty"` // the file's length in seconds, once it's known to differ from the guide's
+	// Restamped: after the cut, the timestamps were rewritten to run straight through (see restampTS).
+	Restamped bool    `json:"restamped,omitempty"`
+	Duration  float64 `json:"duration,omitempty"` // the file's length in seconds, once it's known to differ from the guide's
 
 	// The video's frame rate (0 if ffmpeg couldn't tell), so a player can switch the TV's refresh
 	// rate before the picture starts rather than a few seconds in.

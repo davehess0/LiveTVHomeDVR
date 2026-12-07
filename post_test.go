@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"math"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -46,6 +48,47 @@ func TestCommercialsAndConversion(t *testing.T) {
 	}
 	if d := mediaDuration(ctx, ff, src); math.Abs(d-240) > 2 {
 		t.Errorf("converted file is %.1f s long, want 240", d)
+	}
+}
+
+// A cut Pluto recording is pieces whose clocks each start again near 0, joined byte for byte.
+// After restampTS the file's timestamps run straight through, so its length is the pieces' total.
+func TestRestampJoinedPieces(t *testing.T) {
+	ff := ffmpegPath()
+	if ff == "" {
+		t.Skip("ffmpeg isn't installed")
+	}
+	dir := t.TempDir()
+	var joined []byte
+	for i, sec := range []string{"40", "30", "50"} {
+		p := filepath.Join(dir, fmt.Sprintf("piece%d.ts", i))
+		cmd := exec.Command(ff, "-hide_banner", "-nostdin", "-y",
+			"-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30:duration="+sec,
+			"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration="+sec,
+			"-c:v", "libx264", "-preset", "ultrafast", "-g", "30", "-c:a", "aac", "-f", "mpegts", p)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("making piece %d: %v\n%s", i, err, out)
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		joined = append(joined, b...)
+	}
+	src := filepath.Join(dir, "cut.ts")
+	if err := os.WriteFile(src, joined, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if d := mediaDuration(ctx, ff, src); math.Abs(d-120) < 5 {
+		t.Fatalf("the joined sample already reads as %.1f s: it doesn't test anything", d)
+	}
+	if err := restampTS(ctx, ff, src); err != nil {
+		t.Fatal(err)
+	}
+	if d := mediaDuration(ctx, ff, src); math.Abs(d-120) > 3 {
+		t.Errorf("restamped file is %.1f s long, want 120", d)
 	}
 }
 
