@@ -4,6 +4,8 @@ import (
 	"encoding/binary"
 	"hash/crc32"
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -120,9 +122,66 @@ func TestDiscoverReply(t *testing.T) {
 func TestRecordingFile(t *testing.T) {
 	r := Recording{Title: "Law & Order: SVU", Episode: "S25E03", EpisodeTitle: "Who/What?", Start: time.Date(2026, 11, 30, 20, 0, 0, 0, time.Local).Unix()}
 	got := strings.ReplaceAll(recordingFile(r), "\\", "/")
-	want := "Law & Order SVU/Law & Order SVU - S25E03 - WhoWhat (2026-11-30 2000).ts"
+	want := "TV Shows/Law & Order SVU/Law & Order SVU - S25E03 - WhoWhat (2026-11-30 2000).ts"
 	if got != want {
 		t.Errorf("file = %q, want %q", got, want)
+	}
+	m := Recording{Title: "No Country for Old Men", Categories: []string{"Drama", "Movie"}, Start: r.Start}
+	got = strings.ReplaceAll(recordingFile(m), "\\", "/")
+	want = "Movies/No Country for Old Men/No Country for Old Men (2026-11-30 2000).ts"
+	if got != want {
+		t.Errorf("file = %q, want %q", got, want)
+	}
+}
+
+// Recordings from before the Movies and TV Shows folders move into them, posters too, and the
+// old folders go once empty.
+func TestSortIntoKindFolders(t *testing.T) {
+	a := testApp(t, nil)
+	put := func(rel, body string) {
+		p := filepath.Join(a.recDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("No Country for Old Men/No Country for Old Men (2026-12-04 1900).ts", "film")
+	put("No Country for Old Men/poster.jpg", "poster")
+	put("South Park/South Park - S04E15 (2026-12-01 2000).ts", "ep1")
+	put("South Park/South Park - S04E16 (2026-12-01 2030).ts", "ep2")
+	put("South Park/poster.jpg", "poster")
+	a.recs.items["m"] = &Recording{ID: "m", Title: "No Country for Old Men", Categories: []string{"Movie"}, Status: "done", File: "No Country for Old Men/No Country for Old Men (2026-12-04 1900).ts"}
+	a.recs.items["e1"] = &Recording{ID: "e1", Title: "South Park", Status: "done", File: "South Park/South Park - S04E15 (2026-12-01 2000).ts"}
+	a.recs.items["e2"] = &Recording{ID: "e2", Title: "South Park", Status: "done", File: "South Park/South Park - S04E16 (2026-12-01 2030).ts"}
+	a.recs.items["done"] = &Recording{ID: "done", Title: "Creed III", Categories: []string{"Movie"}, Status: "done", File: "Movies/Creed III/Creed III.ts"}
+
+	a.sortIntoKindFolders()
+
+	for id, want := range map[string]string{
+		"m":    "Movies/No Country for Old Men/No Country for Old Men (2026-12-04 1900).ts",
+		"e1":   "TV Shows/South Park/South Park - S04E15 (2026-12-01 2000).ts",
+		"e2":   "TV Shows/South Park/South Park - S04E16 (2026-12-01 2030).ts",
+		"done": "Movies/Creed III/Creed III.ts",
+	} {
+		r, _ := a.recs.get(id)
+		if got := filepath.ToSlash(r.File); got != want {
+			t.Errorf("%s: file = %q, want %q", id, got, want)
+		}
+		if id != "done" && fileSize(filepath.Join(a.recDir, r.File)) == 0 {
+			t.Errorf("%s: nothing at %s", id, r.File)
+		}
+	}
+	for _, p := range []string{"Movies/No Country for Old Men/poster.jpg", "TV Shows/South Park/poster.jpg"} {
+		if fileSize(filepath.Join(a.recDir, filepath.FromSlash(p))) == 0 {
+			t.Errorf("poster not moved: %s", p)
+		}
+	}
+	for _, d := range []string{"No Country for Old Men", "South Park"} {
+		if _, err := os.Stat(filepath.Join(a.recDir, d)); !os.IsNotExist(err) {
+			t.Errorf("old folder %s still there", d)
+		}
 	}
 }
 

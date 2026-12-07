@@ -546,5 +546,5 @@ func recordingFile(r Recording) string {
 		name += " - " + safeName(r.EpisodeTitle)
 	}
 	name += " (" + time.Unix(r.Start, 0).Format("2006-01-02 1504") + ").ts"
-	return filepath.Join(show, name)
+	return filepath.Join(kindFolder(r), show, name)
 }

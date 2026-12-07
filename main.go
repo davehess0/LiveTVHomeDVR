@@ -101,6 +101,7 @@ func main() {
 	defer stop()
 	a.ctx = ctx
 
+	a.sortIntoKindFolders() // before anything records or reads the files
 	go func() { defer crashReport(); a.refreshLoop(ctx) }()
 	go func() { defer crashReport(); a.schedulerLoop(ctx) }()
 	go func() { defer crashReport(); a.postLoop(ctx) }()
