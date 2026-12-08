@@ -41,6 +41,7 @@ type Airing struct {
 	First        bool     `json:"first,omitempty"` // a new episode, not a rerun
 	Categories   []string `json:"categories,omitempty"`
 	Movie        bool     `json:"movie,omitempty"` // so the record menus say "movie" and offer no series
+	Score        *Score   `json:"score,omitempty"` // a game's score, added as the guide is served (scores.go)
 }
 
 var movieCategory = regexp.MustCompile(`(?i)^(movies?|films?|feature films?|tv movies?)$`)

@@ -65,6 +65,7 @@ func (a *App) routes() http.Handler {
 	m.HandleFunc("GET /api/status", a.apiStatus)
 	m.HandleFunc("GET /api/channels", a.apiChannels)
 	m.HandleFunc("GET /api/guide", a.apiGuide)
+	m.HandleFunc("GET /api/scores", a.apiScores)
 	m.HandleFunc("GET /api/recordings", a.apiRecordings)
 	m.HandleFunc("POST /api/recordings", a.apiRecord)
 	m.HandleFunc("DELETE /api/recordings/{id}", a.apiDeleteRecording)
@@ -217,7 +218,6 @@ func (a *App) apiGuide(w http.ResponseWriter, r *http.Request) {
 		Airings []Airing `json:"airings"`
 	}
 	a.mu.RLock()
-	defer a.mu.RUnlock()
 	out := []row{}
 	for _, c := range a.channels {
 		if only != "" && c.ID != only {
@@ -231,6 +231,17 @@ func (a *App) apiGuide(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, row{c, list})
 	}
+	a.mu.RUnlock()
+	// Scores are looked up outside the lock: the first look at a day's games waits for ESPN.
+	var airings []*Airing
+	var channelOf []string
+	for _, r := range out {
+		for i := range r.Airings {
+			airings = append(airings, &r.Airings[i])
+			channelOf = append(channelOf, r.Channel.ID)
+		}
+	}
+	a.addScores(airings, channelOf)
 	writeJSON(w, out)
 }
 

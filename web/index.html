@@ -87,6 +87,7 @@ nav.tabs button[aria-selected="true"] { background: rgba(255,255,255,.16); color
 .air:hover { background: rgba(255,255,255,.11); }
 .air .t { display: block; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .air .s { display: block; font-size: 12px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.air .s.score { color: var(--fg); font-variant-numeric: tabular-nums; }
 .air.rec { background: rgba(229,96,90,.16); border-color: rgba(229,96,90,.5); color: #ffd3d0; }
 .air.rec .s { color: var(--rec-fg); }
 .air.sched { border-color: rgba(142,163,207,.6); }
@@ -322,6 +323,8 @@ const dayName = s => { const d = new Date(s * 1000), t = new Date(); if (d.toDat
 const size = b => b >= 1e12 ? (b / 1e12).toFixed(1) + ' TB' : b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.round(b / 1e6) + ' MB';
 function toast(m) { const t = $('#toast'); t.textContent = m; t.hidden = false; clearTimeout(toast.h); toast.h = setTimeout(() => t.hidden = true, 3200); }
 const epline = x => [x.episode, x.episodeTitle].filter(Boolean).join(' · ');
+// A game's score from the DVR: "DAL 17 · SEA 21 · 4:12 - 3rd".
+const scoreline = x => x.score ? [...x.score.teams.map(t => `${t.abbr || t.name} ${t.score}`), x.score.detail].join(' · ') : '';
 
 document.querySelectorAll('nav.tabs button').forEach(b => b.onclick = () => {
   tab = b.dataset.tab;
@@ -416,9 +419,9 @@ function drawGuide() {
       if (width <= 0) continue;
       const r = recKey[c.id + '@' + a.start], isLive = watching.has(c.number + ' ' + c.name) && a.start <= now && now < a.end;
       const cls = r ? (r.status === 'recording' ? 'rec' : 'sched') : (isLive ? 'live' : '');
-      const sub = r ? (r.status === 'recording' ? 'recording' : 'will record' + (r.ruleId ? ' · series' : '')) : isLive ? 'watching live' : [epline(a), a.first ? 'New' : ''].filter(Boolean).join(' · ');
+      const sub = r ? (r.status === 'recording' ? 'recording' : 'will record' + (r.ruleId ? ' · series' : '')) : isLive ? 'watching live' : scoreline(a) || [epline(a), a.first ? 'New' : ''].filter(Boolean).join(' · ');
       h += `<button class="air ${cls}" style="left: calc(${left}% + 3px); width: calc(${width}% - 6px)" data-ch="${esc(c.id)}" data-start="${a.start}" title="${esc(a.synopsis)}">
-        <span class="t">${r && r.status === 'recording' ? '● ' : isLive ? '▶ ' : ''}${esc(a.title)}</span><span class="s">${esc(sub) || '&nbsp;'}</span></button>`;
+        <span class="t">${r && r.status === 'recording' ? '● ' : isLive ? '▶ ' : ''}${esc(a.title)}</span><span class="s${!r && !isLive && a.score ? ' score' : ''}">${esc(sub) || '&nbsp;'}</span></button>`;
     }
     if (now >= ws && now < we) h += `<div class="nowline" style="left: ${pos(now)}%" aria-hidden="true"></div>`;
     h += '</div></div>';
@@ -434,7 +437,7 @@ function openMenu(b) {
   const r = state.recs.find(x => x.channelId === row.channel.id && x.start === a.start && (x.status === 'scheduled' || x.status === 'recording'));
   menuFor = {ch: row.channel, a, r};
   $('#mtitle').textContent = a.title;
-  $('#msub').textContent = `${row.channel.number} ${row.channel.name} · ${dayName(a.start)} ${hm(a.start)}–${hm(a.end)}${epline(a) ? ' · ' + epline(a) : ''}`;
+  $('#msub').textContent = `${row.channel.number} ${row.channel.name} · ${dayName(a.start)} ${hm(a.start)}–${hm(a.end)}${epline(a) ? ' · ' + epline(a) : ''}${a.score ? ' · ' + scoreline(a) : ''}`;
   $('#mch').textContent = row.channel.number + ' ' + row.channel.name;
   $('#m-one').textContent = a.start <= Date.now() / 1000 ? 'Starts now, from where the show is' : 'Just this airing';
   // Movie → "Record this movie", no series; an episode → "Record this episode"; anything else

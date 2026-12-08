@@ -24,6 +24,7 @@ It's one Go program with no outside libraries. It uses about 20–50 MB of memor
 - **Commercials everywhere else:** after each recording, the server finds the breaks (each ad starts and ends on a moment of black and silence, and ads run standard lengths). Live TV Home then shows *Commercial · OK to skip* during a break. It's a simple method, so it misses some breaks and can mark a scene that isn't one; it never skips anything by itself, and these breaks are never cut out.
 - **Smaller files (optional):** convert recordings to H.264, about a third the size of broadcast MPEG-2, using the NAS's Intel graphics or the processor. The original is replaced only once the copy is complete. Captions carried in the broadcast are lost in the conversion.
 - **Disk space:** keep at least a set amount free (20 GB by default): when space runs low, the oldest recordings you've watched are deleted. Unwatched recordings never are. Each series can also keep only its newest 1, 3, 5, 10 or 20 episodes.
+- **Scores in the guide:** once a game starts, the guide shows its score (*DAL 17 · SEA 21 · 4:12 - 3rd*), then *Final*. Scores come from ESPN's public scoreboard; only the league and the date are sent. It covers the NFL, NBA, WNBA, NHL, MLB, college football and basketball, MLS, NWSL and the big European soccer leagues, for games the guide lists as "Team at Team" or "Team vs. Team". A game you're recording, or have recorded, never shows its score.
 - **Live TV:** watch any channel through the server.
 - **Works with IPTV players:** `/channels.m3u` and `/xmltv.xml` give any IPTV player (TiviMate, Kodi's IPTV Simple Client, Live TV Home) the server's channels with the guide.
 - **Recordings play with seeking** and remember where you stopped, even while they're still recording.
@@ -272,6 +273,7 @@ Once a day it also sends an anonymous usage summary: the version and processor t
 | `GET /api/status` | Version, sources and their tuners, streams in use, free disk space |
 | `GET /api/channels` | Every channel |
 | `GET /api/guide?start=<unix>&hours=<n>&channel=<id>` | Channels with their airings in a window (default: now, 6 hours) |
+| `GET /api/scores` | Scores of games in the guide that have started (`channelId`, `start`, `score`) |
 | `GET /api/recordings` | Scheduled, in progress, recorded and failed |
 | `POST /api/recordings` `{"channelId", "start"}` | Record the show on at that time. Add `end` and `title` for a stretch the guide doesn't list. |
 | `DELETE /api/recordings/<id>` | Cancel, stop (what was recorded is kept), or remove. `?deleteFile=1` also deletes the file. |
