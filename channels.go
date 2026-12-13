@@ -141,7 +141,13 @@ func (a *App) reload(ctx context.Context) {
 		limits[s.ID] = tuners
 		if err != nil {
 			st.Error = err.Error()
-			ev("WARN", "%s: %v", s.Name, err)
+			// The source down or unreachable is the provider's or the network's doing: shown in
+			// the event log, but not reported as a bug.
+			if unreachable(err) {
+				evQuiet("WARN", "%s: %v", s.Name, err)
+			} else {
+				ev("WARN", "%s: %v", s.Name, err)
+			}
 		}
 		if err != nil && len(got) == 0 {
 			// Keep what this source had last time, so a short outage doesn't empty the channel list.

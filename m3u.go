@@ -37,7 +37,7 @@ func fetch(ctx context.Context, u string) (io.ReadCloser, error) {
 	}
 	if resp.StatusCode != 200 {
 		resp.Body.Close()
-		return nil, fmt.Errorf("%s answered HTTP %d", hostOf(u), resp.StatusCode)
+		return nil, &httpStatusError{hostOf(u), resp.StatusCode}
 	}
 	br := bufio.NewReaderSize(resp.Body, 64<<10)
 	if magic, _ := br.Peek(2); len(magic) == 2 && magic[0] == 0x1f && magic[1] == 0x8b {

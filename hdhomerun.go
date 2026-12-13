@@ -28,7 +28,7 @@ func getJSON(ctx context.Context, url string, v any) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return fmt.Errorf("%s answered HTTP %d", hostOf(url), resp.StatusCode)
+		return &httpStatusError{hostOf(url), resp.StatusCode}
 	}
 	return json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(v)
 }

@@ -81,7 +81,7 @@ func flushTelemetry() {
 
 // report sends an event-log line: every line as a Sentry log, WARN lines also as an issue (grouped
 // by their wording with the numbers and names that vary taken out).
-func report(kind, text string) {
+func report(kind, text string, issue bool) {
 	if !sentryOn {
 		return
 	}
@@ -89,6 +89,9 @@ func report(kind, text string) {
 	switch kind {
 	case "WARN":
 		sentryLog.Warn().String("kind", kind).Emit(text)
+		if !issue {
+			return
+		}
 		sentry.WithScope(func(s *sentry.Scope) {
 			s.SetLevel(sentry.LevelWarning)
 			s.SetTag("kind", kind)

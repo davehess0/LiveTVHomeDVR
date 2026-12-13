@@ -21,9 +21,14 @@ var events = struct {
 
 const maxEvents = 200
 
-// ev logs a line and keeps it for the event log (the newest 200).
-func ev(kind, format string, args ...any) {
-	text := fmt.Sprintf(format, args...)
+// ev logs a line and keeps it for the event log (the newest 200). A WARN line is also reported
+// as an issue in the error reports.
+func ev(kind, format string, args ...any) { logEvent(kind, fmt.Sprintf(format, args...), true) }
+
+// evQuiet is ev for a warning that isn't a bug (a source down): logged and kept, not an issue.
+func evQuiet(kind, format string, args ...any) { logEvent(kind, fmt.Sprintf(format, args...), false) }
+
+func logEvent(kind, text string, issue bool) {
 	log.Printf("%-5s %s", kind, text)
 	events.Lock()
 	events.list = append(events.list, Event{Time: time.Now().Unix(), Kind: kind, Text: text})
@@ -32,7 +37,7 @@ func ev(kind, format string, args ...any) {
 	}
 	events.Unlock()
 	countEvent(kind)
-	report(kind, text)
+	report(kind, text, issue)
 }
 
 // recentEvents returns up to n events, newest first.
