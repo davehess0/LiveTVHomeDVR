@@ -1,7 +1,6 @@
 package main
 
 import (
-	"crypto/subtle"
 	"embed"
 	"encoding/json"
 	"encoding/xml"
@@ -115,31 +114,10 @@ func (a *App) routes() http.Handler {
 		writeJSON(w, map[string]string{"status": "refreshing"})
 	})
 	m.HandleFunc("GET /live/{id}", a.live)
+	m.HandleFunc("GET /small/{kind}/{id}", a.smallStream)
 	m.HandleFunc("GET /channels.m3u", a.playlist)
 	m.HandleFunc("GET /xmltv.xml", a.xmltv)
 	return a.auth(m)
-}
-
-// auth: with DVR_API_KEY set, every request needs it, as an X-Api-Key header or ?key= (players
-// that only take a link, like the playlist's stream addresses, use the second). The page itself
-// loads without it and asks for the key.
-func (a *App) auth(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// The page and app files carry no data; a browser stream's address holds a long random id.
-		if a.apiKey == "" || r.URL.Path == "/" || appTypes[r.URL.Path] != "" || strings.HasPrefix(r.URL.Path, "/watch/") {
-			next.ServeHTTP(w, r)
-			return
-		}
-		got := r.Header.Get("X-Api-Key")
-		if got == "" {
-			got = r.URL.Query().Get("key")
-		}
-		if subtle.ConstantTimeCompare([]byte(got), []byte(a.apiKey)) != 1 {
-			http.Error(w, "This server needs its API key (X-Api-Key header or ?key=).", http.StatusUnauthorized)
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
 }
 
 func writeJSON(w http.ResponseWriter, v any) {
@@ -188,6 +166,8 @@ func (a *App) apiStatus(w http.ResponseWriter, r *http.Request) {
 		"name": "Live TV Home DVR", "version": version, "uptimeSec": int64(time.Since(a.started).Seconds()),
 		"channels": channels, "recordingNow": recording, "sources": sources, "streams": leases,
 		"diskFreeBytes": free, "diskTotalBytes": total, "time": time.Now().Unix(),
+		// What Live TV Home can use: signed links (?t=) and small streams (/small/…) for away from home.
+		"features": []string{"signed", "small"}, "outside": outside(r),
 	})
 }
 
@@ -655,7 +635,7 @@ func (a *App) liveHLS(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	if !ch.HLS {
-		http.Redirect(w, r, "/live/"+url.PathEscape(id)+a.keyParam("?"), http.StatusFound)
+		http.Redirect(w, r, "/live/"+url.PathEscape(id)+a.linkParam("?", "/live/"+id), http.StatusFound)
 		return
 	}
 	text, from, err := fetchText(r.Context(), ch.Upstream)
@@ -687,11 +667,7 @@ func clientName(r *http.Request) string {
 	if r.Header.Get("X-Watch") == "browser" {
 		return "web player"
 	}
-	host := r.RemoteAddr
-	if i := strings.LastIndex(host, ":"); i > 0 {
-		host = host[:i]
-	}
-	return host
+	return clientAddr(r).String()
 }
 
 // ---- M3U + XMLTV: any IPTV player (and today's launcher, as an IPTV source) can use these ----
@@ -704,17 +680,15 @@ func baseURL(r *http.Request) string {
 	return scheme + "://" + r.Host
 }
 
-func (a *App) keyParam(sep string) string {
-	if a.apiKey == "" {
-		return ""
-	}
-	return sep + "key=" + url.QueryEscape(a.apiKey)
-}
-
 func (a *App) playlist(w http.ResponseWriter, r *http.Request) {
 	base := baseURL(r)
 	w.Header().Set("Content-Type", "audio/x-mpegurl; charset=utf-8")
-	fmt.Fprintf(w, "#EXTM3U url-tvg=\"%s/xmltv.xml%s\"\n", base, a.keyParam("?"))
+	// The guide's address carries the key itself: a player keeps it for good, and a signed link expires.
+	key := ""
+	if a.apiKey != "" {
+		key = "?key=" + url.QueryEscape(a.apiKey)
+	}
+	fmt.Fprintf(w, "#EXTM3U url-tvg=\"%s/xmltv.xml%s\"\n", base, key)
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	q := func(s string) string { return strings.ReplaceAll(s, `"`, "'") }
@@ -725,7 +699,7 @@ func (a *App) playlist(w http.ResponseWriter, r *http.Request) {
 		}
 		fmt.Fprintf(w, "#EXTINF:-1 tvg-id=\"%s\" tvg-chno=\"%s\" tvg-name=\"%s\" tvg-logo=\"%s\" group-title=\"%s\",%s\n%s/live/%s%s%s\n",
 			q(c.ID), q(c.Number), q(c.Name), q(c.Logo), q(c.SourceName), strings.ReplaceAll(c.Name, "\n", " "),
-			base, url.PathEscape(c.ID), ext, a.keyParam("?"))
+			base, url.PathEscape(c.ID), ext, a.linkParam("?", "/live/"+c.ID+ext))
 	}
 }
 

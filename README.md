@@ -103,9 +103,9 @@ Up to three browsers can watch at once. A stream stops 45 seconds after its play
 The web page works as an app on phones, tablets and computers: its own icon, full screen, and a "Can't reach the DVR" page instead of a browser error when it's out of reach.
 
 - **iPhone and iPad:** open the page in Safari → Share → **Add to Home Screen**. This works with the plain `http://` address.
-- **Android, Windows, Mac (Chrome or Edge):** browsers only install a site as an app over **HTTPS**. Over plain `http://` you get a home-screen shortcut that opens in the browser. For the real app, give the DVR an HTTPS address with Tailscale (below). It works away from home too.
+- **Android, Windows, Mac (Chrome or Edge):** browsers only install a site as an app over **HTTPS**. Over plain `http://` you get a home-screen shortcut that opens in the browser. For the real app, give the DVR an HTTPS address (below). It works away from home too.
 
-For the real app on Android, Windows and Mac, give the DVR an HTTPS address with Tailscale: see [step 6 of the Tailscale guide](#6-optional-an-https-address-for-the-app). Then open that address and choose **Install app** (Chrome on Android: menu → *Add to Home screen* → *Install*; Chrome or Edge on a computer: the install icon at the right of the address bar).
+For the real app on Android, Windows and Mac, give the DVR an HTTPS address: either [on the internet with an API key](#watching-away-from-home), or private with Tailscale ([step 6 of the Tailscale guide](#6-optional-an-https-address-for-the-app)). Then open that address and choose **Install app** (Chrome on Android: menu → *Add to Home screen* → *Install*; Chrome or Edge on a computer: the install icon at the right of the address bar).
 
 ## Converting recordings with the NAS's graphics
 
@@ -118,9 +118,188 @@ For the real app on Android, Windows and Mac, give the DVR an HTTPS address with
 
 This works on Intel-based NAS boxes (Synology Plus models like the DS224+, UGREEN NASync, most Unraid and home servers). ARM boxes and Raspberry Pis can use *the processor* instead, which is slow: expect a recording to take longer to convert than it ran.
 
-## Watching away from home (Tailscale)
+## Watching away from home
 
-Don't open the DVR's port on your router: that puts it on the internet for anyone to find. Use [Tailscale](https://tailscale.com) instead. It's free for personal use, and it links your own devices into a private network (a "tailnet") that only you can get into, wherever they are. Nothing is opened to the internet.
+There are two ways to reach the DVR from outside your home:
+
+- **[Tailscale](#watching-away-from-home-with-tailscale)** (below this section): a private network for your own devices. Nothing is opened to the internet, but every phone, tablet or TV you watch on needs the Tailscale app.
+- **An HTTPS address on the internet** (this section): an address like `https://yourname.synology.me:8443` that works on any device, anywhere, with nothing to install. The DVR is then reachable from the internet, protected by its API key.
+
+This section covers the second way. It takes about 30 minutes.
+
+### Before you start
+
+- **Check your upload speed** at home (for example on [speed.cloudflare.com](https://speed.cloudflare.com)). Each device watching from outside needs about 3–5 Mb/s of upload.
+- **Check that your router can forward ports.** Some internet providers (often fixed wireless, 5G home internet and some fiber) share one public address among many customers, called CGNAT. Then forwarding a port can't work. To check, compare the WAN or Internet address on your router's status page with what [ifconfig.me](https://ifconfig.me) shows. If they differ, or the router's starts with `100.64`–`100.127`, you're behind CGNAT. Use [Tailscale](#watching-away-from-home-with-tailscale) instead, or ask your provider for a public IP address.
+- **Never forward port 8866 itself.** Only the HTTPS port in the steps below goes through the router.
+
+### 1. Give the DVR an API key
+
+The key is all that stands between the internet and your DVR. A DVR without one turns away every request from outside, so this step can't be skipped.
+
+1. Make a long random key. For example, run `openssl rand -hex 24` on a Mac or Linux computer, or use a password manager to make a 40-character password of letters and numbers.
+2. In the compose file, under `environment:`, add:
+   ```yaml
+      - DVR_API_KEY=paste-your-key-here
+   ```
+3. Rebuild or redeploy the project (as in [Updating](#updating)).
+4. Open the DVR's page at home. It asks for the key once.
+5. On each Live TV Home TV: **Settings → DVR server → API key**.
+
+Once the key is set, from outside:
+- An address that gets the key wrong 10 times in 15 minutes is shut out for 15 minutes.
+- At most 2 devices can watch from outside at the same time, so nobody away from home can take all your tuners. Change this with `DVR_OUTSIDE_STREAMS`.
+
+Devices at home aren't affected by either limit.
+
+### 2. Make the HTTPS address
+
+Pick the steps for your NAS. Each gives the DVR an `https://` address, with a free certificate from Let's Encrypt.
+
+#### Synology (DSM 7)
+
+1. **An address:** go to **Control Panel → External Access → DDNS → Add**.
+   - **Service provider:** Synology.
+   - **Hostname:** pick a name, such as `yourname`.synology.me.
+   - Tick **Get a certificate from Let's Encrypt and set it as the default certificate**.
+   - Click **OK**. The address now always points to your home, even when your internet provider changes your address.
+2. **The proxy:** go to **Control Panel → Login Portal → Advanced → Reverse Proxy → Create**.
+   - **Reverse proxy name:** `DVR`
+   - **Source:** protocol **HTTPS**, hostname `yourname.synology.me`, port **8443**.
+   - **Destination:** protocol **HTTP**, hostname `localhost`, port **8866**.
+   - Click **Save**.
+3. **The certificate:** go to **Control Panel → Security → Certificate → Settings**. Next to the `yourname.synology.me:8443` entry, pick the `yourname.synology.me` certificate, then click **OK**.
+4. Go on to [step 3](#3-forward-the-port-on-your-router), forwarding port **8443**.
+
+Your address is `https://yourname.synology.me:8443`.
+
+Also turn on **Control Panel → Security → Protection → Auto Block** and 2-factor sign-in for your DSM account. The DSM sign-in page isn't opened by these steps, but it's worth having.
+
+#### QNAP (QTS 5 / QuTS hero)
+
+1. **An address and certificate:** open **myQNAPcloud**.
+   - Sign in, and register a device name. This gives you `yourname.myqnapcloud.com`.
+   - Under **SSL Certificate**, download and install the free Let's Encrypt certificate.
+   - Turn off **Auto Router Configuration**: you'll forward the port yourself.
+2. **The proxy:** go to **Control Panel → Network & File Services → Network Access → Reverse Proxy → Add**.
+   - **Source:** protocol **HTTPS**, domain name `yourname.myqnapcloud.com`, port **8443**.
+   - **Destination:** protocol **HTTP**, `localhost`, port **8866**.
+   - Click **Apply**.
+3. Go on to [step 3](#3-forward-the-port-on-your-router), forwarding port **8443**.
+
+Your address is `https://yourname.myqnapcloud.com:8443`.
+
+If your QTS version has no Reverse Proxy page, use [any NAS with Docker](#any-nas-with-docker-ugreen-asustor-terramaster-truenas-unraid) below.
+
+#### Any NAS with Docker (UGREEN, Asustor, TerraMaster, TrueNAS, Unraid…)
+
+This works the same everywhere the DVR runs, including Synology and QNAP. Two small containers run next to the DVR:
+- [Caddy](https://caddyserver.com) makes the HTTPS address and renews its certificate by itself.
+- [DuckDNS](https://www.duckdns.org) gives you a free name that follows your home's address.
+
+1. **A name:** go to [duckdns.org](https://www.duckdns.org) and sign in. Add a subdomain, such as `yourname-dvr`, then copy your **token** from the top of the page.
+2. In the folder with the DVR's `docker-compose.yml` (`docker/livetvhomedvr`), make a file named `Caddyfile`:
+   ```
+   {
+       http_port  8880
+       https_port 8443
+   }
+   yourname-dvr.duckdns.org {
+       reverse_proxy 127.0.0.1:8866 {
+           flush_interval -1
+       }
+   }
+   ```
+   This uses ports 8880 and 8443, which keeps it clear of the NAS's own web pages on 80 and 443.
+3. Add these two services to the compose file, under the `dvr:` service:
+   ```yaml
+     https:
+       image: caddy:2
+       container_name: livetvhomedvr-https
+       network_mode: host
+       volumes:
+         - ./Caddyfile:/etc/caddy/Caddyfile:ro
+         - ./caddy:/data
+       restart: unless-stopped
+     duckdns:
+       image: lscr.io/linuxserver/duckdns:latest
+       container_name: livetvhomedvr-duckdns
+       environment:
+         - SUBDOMAINS=yourname-dvr
+         - TOKEN=your-duckdns-token
+       restart: unless-stopped
+   ```
+   Make the `caddy` folder first: NAS Docker apps often don't create missing folders.
+4. Redeploy the project.
+5. Go on to [step 3](#3-forward-the-port-on-your-router). On the router, forward outside port **443** to the NAS's port **8443**. Let's Encrypt checks the name on port 443 before it issues the certificate.
+
+Your address is `https://yourname-dvr.duckdns.org`.
+
+Where to do this on each NAS:
+- **UGREEN (UGOS Pro):** **Docker → Project**. Edit the `livetvhomedvr` project, add the two services, and make `Caddyfile` with **Files** (or upload it).
+- **Asustor (ADM):** install **Portainer** from App Central, then add the services to the stack.
+- **TerraMaster (TOS 6):** **Docker Manager → Compose**.
+- **TrueNAS SCALE:** **Apps → Discover Apps → Custom App**, or install the compose file from the shell.
+- **Unraid:** the **Compose Manager** plugin. Or install **Nginx Proxy Manager** from Community Apps, which sets up the same proxy from a web page.
+
+The first visit can take a minute while Caddy gets the certificate. If it doesn't work, the log is under the `livetvhomedvr-https` container.
+
+#### WD My Cloud
+
+Current WD My Cloud models (My Cloud OS 5) can't run Docker containers, so the DVR can't run on them. Instead:
+- Run the DVR on a small always-on computer, such as a mini PC or a Raspberry Pi 4 or 5.
+- Keep the recordings on the WD: mount its share on that computer and point `/recordings` at it.
+- Follow [any NAS with Docker](#any-nas-with-docker-ugreen-asustor-terramaster-truenas-unraid) on that computer.
+
+Older My Cloud models running OS 3 with Docker added by the community aren't supported.
+
+### 3. Forward the port on your router
+
+In your router's settings, find **Port forwarding** (sometimes under *NAT*, *Firewall*, *Virtual servers* or *Advanced*). Add a rule:
+
+| | |
+|---|---|
+| Protocol | TCP |
+| Outside (external) port | **8443** (Synology, QNAP) or **443** (Caddy) |
+| Inside address | your NAS (give it a fixed address on the router first, under *DHCP reservation*) |
+| Inside port | **8443** |
+
+On mesh systems such as eero, Google Nest Wifi, Deco and Orbi, this is in the phone app, under *Advanced* or *NAT forwarding*.
+
+### 4. Check it
+
+Turn Wi-Fi off on your phone and open your address (`https://…`). The DVR's page should load with a padlock in the address bar and ask for the key. It can be installed as an app from there: see [Install it as an app](#install-it-as-an-app).
+
+### 5. Live TV Home
+
+On each TV, go to **Settings → DVR server → Address away from home** and enter your `https://` address.
+
+The TV keeps using the NAS directly at home. When that doesn't answer, for example a TV at a cabin or a phone on mobile data, it switches to this address by itself and back again when it's home. **Settings → DVR server** says *(away from home)* while it's using it.
+
+Away from home:
+- **Antenna channels** play as a 720p H.264 stream (about 3 Mb/s), converted by the DVR, instead of the broadcast's 8–19 Mb/s. Changing channels starts a new one.
+- **IPTV channels** come from the provider directly, as at home, so they use none of your home's upload.
+- **Recordings** play as they're saved. Turn on **Sources → Recording times → Convert recordings to H.264** so they're small enough. Recordings that are still MPEG-2 need 8–19 Mb/s of upload.
+- **Links** to channels and recordings never carry the API key itself, only a signature for that one link, which expires after a week.
+
+### 6. Plex
+
+Plex has its own way out. On the NAS, open Plex's settings, go to **Remote Access**, and click **Enable Remote Access**. It should say **Fully accessible outside your network**. If it can't set up the router by itself, tick **Manually specify public port**, enter `32400`, and forward TCP 32400 to the NAS on the router.
+
+Live TV Home finds the outside address itself: when Plex's home address doesn't answer, it asks plex.tv for the server's other addresses. For a slow connection, set **Remote streaming → Internet upload speed** and **Limit remote stream bitrate** in Plex.
+
+### If something doesn't work
+
+- **"This DVR can only be used from its home network":** the server has no `DVR_API_KEY` ([step 1](#1-give-the-dvr-an-api-key)).
+- **"Too many wrong API keys":** that address got the key wrong 10 times. It works again 15 minutes after the last try. Check the key in Live TV Home or the page.
+- **"Already playing on 2 devices away from home":** stop one, or raise `DVR_OUTSIDE_STREAMS`.
+- **The address doesn't load from outside, but works at home:** the router rule is missing or points at the wrong address. Or you're behind CGNAT (see [Before you start](#before-you-start)).
+- **A certificate warning:** the certificate isn't set for that address (Synology step 3, QNAP step 1), or Caddy couldn't get one because port 443 isn't forwarded to 8443.
+- **Live TV stops after a few seconds away from home:** check the [upload speed](#before-you-start). Then look in the DVR's event log (**Status**) for *small stream … away from home*.
+
+## Watching away from home with Tailscale
+
+Don't forward the DVR's port 8866 on your router: that puts it on the internet without HTTPS. Use [Tailscale](https://tailscale.com), or an [HTTPS address](#watching-away-from-home) with an API key. It's free for personal use, and it links your own devices into a private network (a "tailnet") that only you can get into, wherever they are. Nothing is opened to the internet.
 
 Once it's set up:
 - The DVR's web page and app work on your phone anywhere, live TV and recordings included.
@@ -199,7 +378,7 @@ To undo it later: `sudo /var/packages/Tailscale/target/bin/tailscale serve reset
 - **Direct or relayed:** Tailscale normally connects your devices directly. If it can't, it relays the traffic through its own servers, which is often too slow for video. The Tailscale app shows **direct** or **relay** next to each device. From the NAS, `tailscale ping <device name>` says which.
 - **What each kind of video needs:**
   - **Watching in the DVR's page or app:** antenna channels are converted to 720p (roughly 3–4 Mb/s). IPTV channels are sent as the provider sends them.
-  - **Live TV Home live TV:** antenna channels are sent as broadcast (8–19 Mb/s), which needs a fast upload at home and a good connection where you are.
+  - **Live TV Home live TV:** antenna channels are sent as broadcast (8–19 Mb/s), which needs a fast upload at home and a good connection where you are. Set the Tailscale address as the TV's **Address away from home** (Settings → DVR server) to get 720p H.264 instead (about 3 Mb/s) when it isn't home.
   - **Recordings converted to H.264:** roughly 3–6 Mb/s.
 
 ### Troubleshooting
@@ -221,9 +400,9 @@ Only devices signed in to your Tailscale account can reach the DVR. To also requ
 
 ## Use it with Live TV Home
 
-Until the launcher has its own DVR source, add the server as an IPTV source: on the TV, **Settings → IPTV → Add IPTV source**, with the playlist `http://<your NAS>:8866/channels.m3u`. The guide comes with it, and live TV then plays through the server.
+On the TV, go to **Settings → DVR server → Find the DVR on the network**, or enter its address (`http://<your NAS>:8866`). Live TV then plays through the server, which shares the tuners with recordings. You can record from the Full Guide, and recordings get their own row. If the server has an API key, enter it under **Settings → DVR server → API key**. For watching outside the house, also set **Address away from home** (see [Watching away from home](#watching-away-from-home)).
 
-The server's channels show up next to any tuner the launcher already reads directly. The coming DVR source will replace both, and add recording and the Recordings row.
+Other players can use the server as an IPTV source: the playlist is `http://<your NAS>:8866/channels.m3u`, with the guide at `/xmltv.xml`.
 
 ## Updating
 
@@ -238,7 +417,8 @@ Settings and the recordings list are kept in `/config`, so they survive updates.
 | Variable | Default | What it does |
 |---|---|---|
 | `TZ` | UTC | Your time zone, used for recording names |
-| `DVR_API_KEY` | none | Require this key on every request (`X-Api-Key` header or `?key=`). Set it if the server can be reached from outside your home. |
+| `DVR_API_KEY` | none | Require this key on every request (`X-Api-Key` header, a signed link from the server, or `?key=`). Without one, the server only answers its home network and Tailscale. |
+| `DVR_OUTSIDE_STREAMS` | `2` | How many devices can watch at once from outside the home (through a reverse proxy or forwarded port). Home and Tailscale devices don't count. |
 | `DVR_LISTEN` | `:8866` | Address and port to serve on |
 | `DVR_CONFIG` | `/config` | Settings and the recordings list |
 | `DVR_RECORDINGS` | `/recordings` | Where recordings are saved |
@@ -268,6 +448,8 @@ Once a day it also sends an anonymous usage summary: the version and processor t
 
 ## API
 
+With `DVR_API_KEY` set, send it as an `X-Api-Key` header. A link a player opens itself can carry `?t=<expiry>.<signature>` instead: an HMAC-SHA256 of the path and expiry (Unix seconds) under the key, its first 18 bytes in unpadded URL-safe base64 (see `signPath` in `remote.go`). The server's own playlist and recording posters come signed. `?key=<key>` still works, for older players.
+
 | Call | What it does |
 |---|---|
 | `GET /api/status` | Version, sources and their tuners, streams in use, free disk space |
@@ -289,6 +471,8 @@ Once a day it also sends an anonymous usage summary: the version and processor t
 | `GET /api/sources`, `POST /api/sources`, `DELETE /api/sources/<id>` | Sources |
 | `POST /api/refresh` | Reload channels and guides now (they reload every 2 hours on their own) |
 | `GET /live/<channel id>` | A live channel's stream |
+| `GET /small/live/<channel id>.m3u8?c=<device>` | The channel as 720p H.264 HLS, for away from home. Redirects to the stream's playlist. The device's previous one ends. |
+| `GET /small/recordings/<id>.m3u8?start=<s>` | The same for a recording, from `start` seconds in |
 | `GET /channels.m3u`, `GET /xmltv.xml` | Playlist and guide for IPTV players |
 
 ## Build it yourself

@@ -35,6 +35,9 @@ type watchSession struct {
 	lastUsed time.Time
 	failure  string
 	what     string // "4.1 WDAF-DT (converted to H.264)", for the event log
+	owner    string // who started it, for a small stream: the next one from them replaces it
+	outside  bool   // started from outside the home: counts against DVR_OUTSIDE_STREAMS until it ends
+	released atomic.Bool
 }
 
 var watching = struct {
@@ -58,11 +61,6 @@ type watchInput struct {
 // apiWatch: POST /api/watch {"channelId"} or {"recordingId", "start"} starts a session and answers
 // {"id", "url"}; the page plays url (an HLS playlist).
 func (a *App) apiWatch(w http.ResponseWriter, r *http.Request) {
-	ff := ffmpegPath()
-	if ff == "" {
-		fail(w, 501, "this install has no ffmpeg, so it can't play in the browser")
-		return
-	}
 	var req struct {
 		ChannelID   string  `json:"channelId"`
 		RecordingID string  `json:"recordingId"`
@@ -72,14 +70,54 @@ func (a *App) apiWatch(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "send JSON: {\"channelId\"} or {\"recordingId\", \"start\"}")
 		return
 	}
+	s, code, msg := a.startWatch(r, req.ChannelID, req.RecordingID, req.Start, "")
+	if s == nil {
+		fail(w, code, msg)
+		return
+	}
+	writeJSON(w, map[string]string{"id": s.id, "url": "/watch/" + s.id + "/index.m3u8"})
+}
+
+// smallStream: GET /small/live/{id}.m3u8 (and /small/recordings/{id}.m3u8?start=<s>): the same
+// session as the web player's, made for a player that only takes a link. It answers with the
+// session's playlist address. Live TV Home uses these away from home, where a channel as it
+// arrives from the antenna (MPEG-2, up to 19 Mbit/s) is too big for a home's upload: this one is
+// H.264 at 720p, about 3 Mbit/s. A new one from the same device (?c=, or its address) ends that
+// device's last one, so changing channels doesn't pile up conversions.
+func (a *App) smallStream(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSuffix(r.PathValue("id"), ".m3u8")
+	owner := clientAddr(r).String() + "|" + r.URL.Query().Get("c")
+	var s *watchSession
+	var code int
+	var msg string
+	if r.PathValue("kind") == "recordings" {
+		start, _ := strconv.ParseFloat(r.URL.Query().Get("start"), 64)
+		s, code, msg = a.startWatch(r, "", id, start, owner)
+	} else {
+		s, code, msg = a.startWatch(r, id, "", 0, owner)
+	}
+	if s == nil {
+		http.Error(w, msg, code)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	http.Redirect(w, r, "/watch/"+s.id+"/index.m3u8", http.StatusFound)
+}
+
+// startWatch starts a session for a channel or a recording. On failure it returns nil and the
+// HTTP status and message to answer with.
+func (a *App) startWatch(r *http.Request, channelID, recordingID string, start float64, owner string) (*watchSession, int, string) {
+	ff := ffmpegPath()
+	if ff == "" {
+		return nil, 501, "this install has no ffmpeg, so it can't convert streams"
+	}
 	var in watchInput
 	what := ""
 	switch {
-	case req.ChannelID != "":
-		ch, _ := a.channel(req.ChannelID)
+	case channelID != "":
+		ch, _ := a.channel(channelID)
 		if ch == nil {
-			fail(w, 404, "no such channel")
-			return
+			return nil, 404, "no such channel"
 		}
 		in.live = true
 		what = ch.Number + " " + ch.Name
@@ -97,37 +135,51 @@ func (a *App) apiWatch(w http.ResponseWriter, r *http.Request) {
 		if ch.HLS {
 			in.fallback = ch.Upstream
 		}
-	case req.RecordingID != "":
-		rec, ok := a.recs.get(req.RecordingID)
+	case recordingID != "":
+		rec, ok := a.recs.get(recordingID)
 		if !ok || rec.File == "" {
-			fail(w, 404, "no such recording")
-			return
+			return nil, 404, "no such recording"
 		}
 		in.url = filepath.Join(a.recDir, rec.File)
-		in.seek = req.Start
+		in.seek = start
 		in.h264 = rec.Converted || rec.AlreadyH264 || probeH264(r.Context(), ff, in.url, "")
 		what = strings.TrimSpace(rec.Title + " " + rec.Episode)
 	default:
-		fail(w, 400, "say which channel or recording")
-		return
+		return nil, 400, "say which channel or recording"
 	}
 
+	out := outside(r)
 	watching.Lock()
+	if owner != "" { // this device's previous small stream (the channel it just left)
+		for id, old := range watching.m {
+			if old.owner == owner {
+				delete(watching.m, id)
+				old.release()
+				go old.stop()
+			}
+		}
+	}
 	if len(watching.m) >= maxWatchSessions {
 		watching.Unlock()
-		fail(w, 503, fmt.Sprintf("already playing in %d browsers: close one first", maxWatchSessions))
-		return
+		return nil, 503, fmt.Sprintf("already converting %d streams: stop one first", maxWatchSessions)
+	}
+	if out && !a.takeOutsideStream() {
+		watching.Unlock()
+		return nil, 503, fmt.Sprintf("Already playing on %d devices away from home (DVR_OUTSIDE_STREAMS). Stop one first.", a.outsideLimit())
 	}
 	id := randomID()
 	dir := filepath.Join(os.TempDir(), "livetvhomedvr-watch", id)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
+		if out {
+			outsideStreams.Add(-1)
+		}
 		watching.Unlock()
-		fail(w, 500, err.Error())
-		return
+		return nil, 500, err.Error()
 	}
 	ctx, cancel := context.WithCancel(a.ctx)
 	mode := map[bool]string{true: "sound converted", false: "converted to H.264"}[in.h264]
-	s := &watchSession{id: id, dir: dir, cancel: cancel, done: make(chan struct{}), lastUsed: time.Now(), what: what + " (" + mode + ")"}
+	s := &watchSession{id: id, dir: dir, cancel: cancel, done: make(chan struct{}), lastUsed: time.Now(), what: what + " (" + mode + ")",
+		owner: owner, outside: out}
 	watching.m[id] = s
 	watching.Unlock()
 
@@ -135,8 +187,15 @@ func (a *App) apiWatch(w http.ResponseWriter, r *http.Request) {
 	gpu := a.settings.Convert == "gpu" && deviceExists("/dev/dri/renderD128")
 	a.mu.RUnlock()
 	go s.run(ctx, ff, in, gpu)
-	ev("LIVE", "%s → browser (%s)", what, mode)
-	writeJSON(w, map[string]string{"id": id, "url": "/watch/" + id + "/index.m3u8"})
+	to := "browser"
+	if owner != "" {
+		to = "small stream for " + clientName(r)
+	}
+	if out {
+		to += ", away from home"
+	}
+	ev("LIVE", "%s → %s (%s)", what, to, mode)
+	return s, 0, ""
 }
 
 func randomID() string {
@@ -372,7 +431,15 @@ func (s *watchSession) touch() {
 	s.mu.Unlock()
 }
 
+// release gives back its outside-stream place (once).
+func (s *watchSession) release() {
+	if s.outside && s.released.CompareAndSwap(false, true) {
+		outsideStreams.Add(-1)
+	}
+}
+
 func (s *watchSession) stop() {
+	s.release()
 	s.cancel()
 	select {
 	case <-s.done:

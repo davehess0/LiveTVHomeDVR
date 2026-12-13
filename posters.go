@@ -257,7 +257,7 @@ func (a *App) withPosters(r *http.Request, list []Recording) []Recording {
 	for i, x := range list {
 		if x.Status == "done" || x.Status == "recording" {
 			if a.hasPoster(x) {
-				x.Image = base + "/api/recordings/" + url.PathEscape(x.ID) + "/poster" + a.keyParam("?")
+				x.Image = base + "/api/recordings/" + url.PathEscape(x.ID) + "/poster" + a.linkParam("?", "/api/recordings/"+x.ID+"/poster")
 			}
 		}
 		out[i] = x
