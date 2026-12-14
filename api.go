@@ -71,6 +71,7 @@ func (a *App) routes() http.Handler {
 	m.HandleFunc("POST /api/recordings/{id}/alternative", a.apiAlternative)
 	m.HandleFunc("GET /api/recordings/{id}/stream", a.apiRecordingStream)
 	m.HandleFunc("GET /api/recordings/{id}/poster", a.apiPoster)
+	m.HandleFunc("GET /api/img/{h}", a.apiImage)
 	m.HandleFunc("PUT /api/recordings/{id}/progress", a.apiProgress)
 	m.HandleFunc("GET /api/rules", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, a.rules.list()) })
 	m.HandleFunc("POST /api/rules", a.apiAddRule)
@@ -173,8 +174,20 @@ func (a *App) apiStatus(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) apiChannels(w http.ResponseWriter, r *http.Request) {
 	a.mu.RLock()
-	defer a.mu.RUnlock()
-	writeJSON(w, append([]*Channel{}, a.channels...))
+	out := make([]Channel, len(a.channels))
+	for i, c := range a.channels {
+		out[i] = a.servedChannel(c)
+	}
+	a.mu.RUnlock()
+	writeJSON(w, out)
+}
+
+// servedChannel: a copy of a channel to send, with its logo through the DVR.
+func (a *App) servedChannel(c *Channel) Channel {
+	x := *c
+	x.guideKeys = nil
+	x.LogoImg = a.imgLink(c.Logo)
+	return x
 }
 
 // GET /api/guide?start=<unix>&hours=<n>&channel=<id>: each channel with its airings in that window.
@@ -194,7 +207,7 @@ func (a *App) apiGuide(w http.ResponseWriter, r *http.Request) {
 	end := start + int64(hours)*3600
 	only := q.Get("channel")
 	type row struct {
-		Channel *Channel `json:"channel"`
+		Channel Channel  `json:"channel"`
 		Airings []Airing `json:"airings"`
 	}
 	a.mu.RLock()
@@ -206,10 +219,11 @@ func (a *App) apiGuide(w http.ResponseWriter, r *http.Request) {
 		list := []Airing{}
 		for _, x := range a.guide[c.ID] {
 			if x.End > start && x.Start < end {
+				x.Img = a.imgLink(x.Image)
 				list = append(list, x)
 			}
 		}
-		out = append(out, row{c, list})
+		out = append(out, row{a.servedChannel(c), list})
 	}
 	a.mu.RUnlock()
 	// Scores are looked up outside the lock: the first look at a day's games waits for ESPN.

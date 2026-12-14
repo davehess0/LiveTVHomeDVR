@@ -18,6 +18,7 @@ type Channel struct {
 	Number     string `json:"number"` // what the remote shows: "4.1", "1003"
 	Name       string `json:"name"`
 	Logo       string `json:"logo,omitempty"`
+	LogoImg    string `json:"logoImg,omitempty"` // the logo through the DVR (images.go), filled in as it is served
 	Group      string `json:"group,omitempty"`
 	HD         bool   `json:"hd,omitempty"`
 	Favorite   bool   `json:"favorite,omitempty"` // marked a favorite in the HDHomeRun app
@@ -37,6 +38,7 @@ type Airing struct {
 	Episode      string   `json:"episode,omitempty"` // "S02E05"
 	Synopsis     string   `json:"synopsis,omitempty"`
 	Image        string   `json:"image,omitempty"`
+	Img          string   `json:"img,omitempty"` // the picture through the DVR (images.go), filled in as it is served
 	SeriesID     string   `json:"seriesId,omitempty"`
 	First        bool     `json:"first,omitempty"` // a new episode, not a rerun
 	Categories   []string `json:"categories,omitempty"`
