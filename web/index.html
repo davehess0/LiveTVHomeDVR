@@ -225,8 +225,6 @@ code { font-family: inherit; font-size: 13px; word-break: break-all; color: #d6d
       <section class="glass panel wide" aria-label="Sources">
         <h2 style="margin-bottom: 12px">Sources</h2>
         <div id="srclist" class="list"></div>
-        <h2 style="margin: 22px 0 8px">Use with any IPTV player</h2>
-        <p class="dim" style="margin: 0; font-size: 14px">Playlist <code id="m3ulink"></code><br>Guide <code id="xmllink"></code></p>
       </section>
       <section class="glass panel side" aria-label="Add a source" style="display: flex; flex-direction: column; gap: 18px">
         <details class="fold" id="fold-m3u"><summary><h2>Add an IPTV source</h2></summary>
@@ -544,9 +542,6 @@ function drawSources() {
     if (b.textContent !== 'Remove for good?') { b.textContent = 'Remove for good?'; return; }
     await api('/api/sources/' + b.dataset.rm, {method: 'DELETE'}); toast('Removed'); setTimeout(refresh, 1500);
   });
-  const k = key ? '?key=' + encodeURIComponent(key) : '';
-  $('#m3ulink').textContent = location.origin + '/channels.m3u' + k;
-  $('#xmllink').textContent = location.origin + '/xmltv.xml' + k;
 }
 
 // ---- watching in the browser ----
