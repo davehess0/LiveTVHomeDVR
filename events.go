@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"sync"
@@ -24,6 +25,19 @@ const maxEvents = 200
 // ev logs a line and keeps it for the event log (the newest 200). A WARN line is also reported
 // as an issue in the error reports.
 func ev(kind, format string, args ...any) { logEvent(kind, fmt.Sprintf(format, args...), true) }
+
+type quietKey struct{}
+
+// quietly marks a stream's context so what it finds isn't logged (the video checks, codecs.go:
+// hundreds of channels would push everything else out of the event log).
+func quietly(ctx context.Context) context.Context { return context.WithValue(ctx, quietKey{}, true) }
+
+// evCtx is ev, unless ctx is marked quiet.
+func evCtx(ctx context.Context, kind, format string, args ...any) {
+	if ctx.Value(quietKey{}) == nil {
+		ev(kind, format, args...)
+	}
+}
 
 // evQuiet is ev for a warning that isn't a bug (a source down): logged and kept, not an issue.
 func evQuiet(kind, format string, args ...any) { logEvent(kind, fmt.Sprintf(format, args...), false) }

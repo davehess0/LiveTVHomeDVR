@@ -503,7 +503,7 @@ function drawStatus() {
       if (!l) { html += `<div class="pill card"><div style="display: flex; gap: 8px; align-items: center; font-size: 13px; font-weight: 600"><span class="badge idle">IDLE</span>${name}</div><div class="mono dim" style="font-size: 13px">free</div></div>`; continue; }
       const rate = rates[l.id] != null ? ` · ${rates[l.id].toFixed(1)} Mb/s` : '';
       html += `<div class="pill card"><div style="display: flex; gap: 8px; align-items: center; font-size: 13px; font-weight: 600">
-        <span class="badge ${l.kind === 'record' ? 'rec' : 'live'}">${l.kind === 'record' ? 'REC' : 'LIVE'}</span>${name}</div>
+        <span class="badge ${l.kind === 'record' ? 'rec' : l.kind === 'check' ? 'idle' : 'live'}" ${l.kind === 'check' ? 'title="Looking at the channel\'s video, so Watch starts sooner. Stops the moment anyone needs this stream."' : ''}>${l.kind === 'record' ? 'REC' : l.kind === 'check' ? 'CHECK' : 'LIVE'}</span>${name}</div>
         <div class="mono dim" style="font-size: 13px">${esc(l.channel)} ${l.kind === 'record' ? '· ' + esc(l.label) : '→ ' + esc(l.label)}${rate}</div></div>`;
     }
   }

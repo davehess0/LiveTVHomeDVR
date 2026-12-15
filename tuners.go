@@ -19,7 +19,7 @@ type Tuners struct {
 type Lease struct {
 	ID      int          `json:"id"`
 	Source  string       `json:"source"`
-	Kind    string       `json:"kind"`    // "record" or "live"
+	Kind    string       `json:"kind"`    // "record", "live" or "check" (a video check, codecs.go)
 	Channel string       `json:"channel"` // "4.3 Rewind"
 	Label   string       `json:"label"`   // the show being recorded, or who's watching
 	read    atomic.Int64 // counted as the stream arrives; atomic.Int64 stays aligned on 32-bit ARM
@@ -42,6 +42,16 @@ func (t *Tuners) limit(src string) int {
 	return t.limits[src]
 }
 
+func (t *Tuners) inUseExceptChecks(src string) int {
+	n := 0
+	for _, l := range t.leases {
+		if l.Source == src && l.Kind != checkKind {
+			n++
+		}
+	}
+	return n
+}
+
 func (t *Tuners) inUse(src string) int {
 	n := 0
 	for _, l := range t.leases {
@@ -53,11 +63,19 @@ func (t *Tuners) inUse(src string) int {
 }
 
 // acquire takes a tuner on a source, or returns nil when they're all in use. cancel is called if
-// a recording needs this tuner back (live viewers only).
+// a recording needs this tuner back (live viewers only). A video check (codecs.go) never stands in
+// anyone's way: it isn't counted, and it's stopped the moment someone else takes a tuner there.
 func (t *Tuners) acquire(src, kind, channel, label string, cancel func()) *Lease {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if lim := t.limits[src]; lim > 0 && t.inUse(src) >= lim {
+	if kind != checkKind {
+		for _, l := range t.leases {
+			if l.Source == src && l.Kind == checkKind && l.cancel != nil {
+				l.cancel()
+			}
+		}
+	}
+	if lim := t.limits[src]; lim > 0 && t.inUseExceptChecks(src) >= lim {
 		return nil
 	}
 	t.nextID++
@@ -96,7 +114,7 @@ func (t *Tuners) preemptLive(src string) bool {
 	t.mu.Lock()
 	var victim *Lease
 	for _, l := range t.leases {
-		if l.Source == src && l.Kind == "live" && (victim == nil || l.Since.After(victim.Since)) {
+		if l.Source == src && (l.Kind == "live" || l.Kind == checkKind) && (victim == nil || l.Since.After(victim.Since)) {
 			victim = l
 		}
 	}

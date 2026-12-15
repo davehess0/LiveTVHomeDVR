@@ -90,6 +90,9 @@ func main() {
 	if err := a.recs.load(); err != nil {
 		fatalf("Can't read the recordings list: %v", err)
 	}
+	if err := a.loadCodecs(); err != nil {
+		fatalf("Can't read %s: %v", a.codecsPath(), err)
+	}
 	if err := a.loadFavorites(); err != nil {
 		fatalf("Can't read %s: %v", a.favoritesPath(), err)
 	}
@@ -113,6 +116,7 @@ func main() {
 	go func() { defer crashReport(); a.postLoop(ctx) }()
 	go func() { defer crashReport(); a.watchReaper(ctx) }()
 	go func() { defer crashReport(); a.favoritesLoop(ctx) }()
+	go func() { defer crashReport(); a.codecLoop(ctx) }()
 	go func() { defer crashReport(); a.usageLoop(ctx) }()
 	go func() {
 		defer crashReport()

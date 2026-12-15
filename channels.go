@@ -196,6 +196,8 @@ func (a *App) reload(ctx context.Context) {
 	a.tuners.setLimits(limits)
 	log.Printf("Loaded %d channels from %d sources in %.1f s", len(chans), len(sources), time.Since(t0).Seconds())
 	a.loaded.Store(true)
+	// Look at the video of IPTV channels not checked yet (codecs.go).
+	checkCodecsSoon()
 	a.applyRules() // a new guide can hold new episodes for series rules
 	a.reportConflicts()
 }

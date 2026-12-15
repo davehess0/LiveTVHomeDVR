@@ -56,6 +56,7 @@ type watchInput struct {
 	headers string
 	// fallback: an HLS channel's own playlist, read directly if the DVR's joined stream won't open
 	fallback string
+	onFail   func() // called if it doesn't play
 }
 
 // apiWatch: POST /api/watch {"channelId"} or {"recordingId", "start"} starts a session and answers
@@ -129,8 +130,14 @@ func (a *App) startWatch(r *http.Request, channelID, recordingID string, start f
 		if a.apiKey != "" {
 			in.headers += "X-Api-Key: " + a.apiKey + "\r\n"
 		}
-		if !strings.HasPrefix(ch.Source, "hdhr") && !strings.HasPrefix(ch.Source, "hdhomerun") {
-			in.h264 = probeH264(r.Context(), ff, in.url, in.headers) // IPTV: usually H.264, but not always
+		if !isTunerSource(ch.Source) { // IPTV: usually H.264, but not always
+			if h, ok := knownH264(ch.ID); ok { // checked after the channels loaded (codecs.go)
+				in.h264 = h
+				id := ch.ID
+				in.onFail = func() { a.forgetCodec(id) } // the channel changed: check it again next time
+			} else {
+				in.h264 = probeH264(r.Context(), ff, in.url, in.headers) // not checked yet: look now
+			}
 		}
 		if ch.HLS {
 			in.fallback = ch.Upstream
@@ -235,6 +242,10 @@ func probeH264(ctx context.Context, ff, src, headers string) bool {
 // ("Access unit too large", error -28, which ffmpeg reports as "No space left on device").
 const vaapiSEI = "timing+recovery_point"
 
+// keyFrames: converted video gets a key frame each second for its first 4 seconds (where the short
+// first pieces of live video are cut, see watchArgs), then every 4 seconds (one per piece).
+const keyFrames = "expr:if(lt(t,4),gte(t,n_forced),gte(t,4*(n_forced-3)))"
+
 // watchArgs builds the ffmpeg command for a session.
 func watchArgs(in watchInput, dir string, gpu bool) []string {
 	args := []string{"-hide_banner", "-nostdin", "-nostats", "-loglevel", "level+info"}
@@ -257,14 +268,18 @@ func watchArgs(in watchInput, dir string, gpu bool) []string {
 	case gpu:
 		args = append(args, "-vf", "deinterlace_vaapi=auto=1,scale_vaapi=w=-2:h=720", "-c:v", "h264_vaapi", "-qp", "24",
 			"-sei", vaapiSEI,
-			"-force_key_frames", "expr:gte(t,n_forced*4)")
+			"-force_key_frames", keyFrames)
 	default:
 		args = append(args, "-vf", "yadif=deint=interlaced,scale=-2:720", "-c:v", "libx264", "-preset", "veryfast",
-			"-crf", "23", "-force_key_frames", "expr:gte(t,n_forced*4)")
+			"-crf", "23", "-force_key_frames", keyFrames)
 	}
 	args = append(args, "-c:a", "aac", "-ac", "2", "-b:a", "160k", "-f", "hls", "-hls_time", "4",
 		"-hls_segment_filename", filepath.Join(dir, "seg%05d.ts"))
 	if in.live {
+		// The first pieces are 1 second long, so the picture starts about 3 seconds sooner: the
+		// page can't play anything until the first piece is whole. (Converted video has a key frame
+		// each second to cut at for its first 4 seconds; H.264 passed on cuts at its own.)
+		args = append(args, "-hls_init_time", "1")
 		args = append(args, "-hls_list_size", "12", "-hls_flags", "delete_segments+independent_segments")
 	} else {
 		args = append(args, "-hls_list_size", "0", "-hls_playlist_type", "event")
@@ -285,6 +300,9 @@ func (s *watchSession) run(ctx context.Context, ff string, in watchInput, gpu bo
 		msg, _ = s.runOnce(ctx, ff, in, gpu)
 	}
 	if msg != "" {
+		if in.onFail != nil {
+			in.onFail()
+		}
 		s.fail(msg)
 	}
 }
@@ -340,6 +358,12 @@ func (l *ffLog) errors() string {
 
 var streamLine = regexp.MustCompile(`Stream #0:\d+[^:]*: (Video|Audio): ([^,\s]+)`)
 var mapLine = regexp.MustCompile(`(?m)Stream #0:\d+ -> #0:\d+ \((.*)\)\s*$`)
+
+func (l *ffLog) headText() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.head.String()
+}
 
 // found: "video h264, audio ac3 (ac3 → aac)" from what ffmpeg printed on starting.
 func (l *ffLog) found() string {
