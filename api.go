@@ -63,6 +63,7 @@ func (a *App) routes() http.Handler {
 	m.HandleFunc("GET /watch/{id}/{file}", a.serveWatch)
 	m.HandleFunc("GET /api/status", a.apiStatus)
 	m.HandleFunc("GET /api/channels", a.apiChannels)
+	m.HandleFunc("PUT /api/channels/{id}/favorite", a.apiSetFavorite)
 	m.HandleFunc("GET /api/guide", a.apiGuide)
 	m.HandleFunc("GET /api/scores", a.apiScores)
 	m.HandleFunc("GET /api/recordings", a.apiRecordings)
@@ -182,10 +183,12 @@ func (a *App) apiChannels(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, out)
 }
 
-// servedChannel: a copy of a channel to send, with its logo through the DVR.
+// servedChannel: a copy of a channel to send, with its logo through the DVR and the favorite mark
+// chosen in the DVR, if any. Call with a.mu held.
 func (a *App) servedChannel(c *Channel) Channel {
 	x := *c
 	x.guideKeys = nil
+	x.Favorite = a.isFavorite(c)
 	x.LogoImg = a.imgLink(c.Logo)
 	return x
 }

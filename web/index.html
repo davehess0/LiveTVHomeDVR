@@ -80,6 +80,8 @@ nav.tabs button[aria-selected="true"] { background: rgba(255,255,255,.16); color
 .grow > .lane { margin-top: 8px; }
 .chname { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .chname .cht { display: flex; flex-direction: column; min-width: 0; }
+.chname .cht > b { display: flex; align-items: baseline; min-width: 0; }
+.chname .cht > b > span { overflow: hidden; text-overflow: ellipsis; }
 .chname .cht > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chname b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chname span { font-size: 12px; }
@@ -155,7 +157,10 @@ code { font-family: inherit; font-size: 13px; word-break: break-all; color: #d6d
   border: 1px solid var(--edge); color: #d6dcea; vertical-align: 1px; }
 .tag.new { color: var(--ok); border-color: rgba(169,220,192,.45); }
 .tag.live { color: var(--rec-fg); border-color: rgba(229,96,90,.55); background: rgba(229,96,90,.18); }
-.fav { color: var(--live); }
+.star { border: 0; background: none; padding: 0 2px; margin-left: 2px; font: inherit; font-size: 15px; line-height: 1; color: var(--dim); opacity: .45; cursor: pointer; vertical-align: 0; }
+.star[aria-pressed="true"] { color: var(--live); opacity: 1; }
+.star:hover, .star:focus-visible { opacity: 1; color: var(--live); }
+@media (hover: hover) { .star[aria-pressed="false"] { opacity: 0; } .grow:hover .star, .star:focus-visible { opacity: .6; } }
 .air.off { opacity: .32; }
 .grow.flash > .chname { background: #2c3446; }
 @media (prefers-reduced-motion: no-preference) { .grow > .chname { transition: background .4s; } }
@@ -588,7 +593,7 @@ function drawGuide() {
   const rows = shownRows();
   for (const row of rows) {
     const c = row.channel;
-    h += `<div class="grow" data-row="${esc(c.id)}"><div class="chname">${logo(c)}<div class="cht"><b>${esc(c.number)} ${esc(c.name)}${c.favorite ? ' <span class="fav" title="Favorite">★</span>' : ''}</b>
+    h += `<div class="grow" data-row="${esc(c.id)}"><div class="chname">${logo(c)}<div class="cht"><b><span>${esc(c.number)} ${esc(c.name)}</span><button class="star" type="button" data-star="${esc(c.id)}" aria-pressed="${!!c.favorite}" title="${c.favorite ? 'Favorite · click to remove' : 'Make a favorite'}" aria-label="Favorite: ${esc(c.number + ' ' + c.name)}">${c.favorite ? '★' : '☆'}</button></b>
       <span class="dim">${c.hd ? '<span class="tag">HD</span>' : ''}<button class="watchlink" data-watch="${esc(c.id)}" data-name="${esc(c.number + ' ' + c.name)}">▶ Watch</button><span class="src"> · ${esc(c.sourceName)}</span></span></div></div><div class="lane">`;
     if (!row.airings.length) h += `<div class="air" style="left: 0; width: 100%; color: var(--dim)"><span class="t">No guide data</span></div>`;
     for (const a of row.airings) {
@@ -604,10 +609,24 @@ function drawGuide() {
     if (now >= ws && now < we) h += `<div class="nowline" style="left: ${pos(now)}%" aria-hidden="true"></div>`;
     h += '</div></div>';
   }
-  if (!rows.length && state.rows.length) h += `<div class="dim" style="padding: 22px 14px">${filter === 'fav' ? 'No favorites. Mark channels as favorites in the HDHomeRun app; they show up here within a few minutes.' : 'No channels match. Choose All, or another category.'}</div>`;
+  if (!rows.length && state.rows.length) h += `<div class="dim" style="padding: 22px 14px">${filter === 'fav' ? 'No favorites. Click the ☆ next to a channel (choose All to see them all). Favorites from the HDHomeRun app show up here too.' : 'No channels match. Choose All, or another category.'}</div>`;
   $('#grid').innerHTML = h;
   document.querySelectorAll('.air[data-ch]').forEach(b => b.onclick = () => openMenu(b));
   document.querySelectorAll('[data-watch]').forEach(b => b.onclick = () => openPlayer({channelId: b.dataset.watch}, b.dataset.name));
+  document.querySelectorAll('[data-star]').forEach(b => b.onclick = () => toggleFavorite(b.dataset.star));
+}
+
+// The ☆ next to a channel: shown straight away, saved in the DVR (every browser sees it); put back
+// if the DVR says no.
+async function toggleFavorite(id) {
+  const c = channelById(id);
+  if (!c) return;
+  const was = !!c.favorite, set = v => { for (const r of state.rows) if (r.channel.id === id) r.channel.favorite = v; };
+  set(!was); drawGuide();
+  try {
+    await api('/api/channels/' + encodeURIComponent(id) + '/favorite', {method: 'PUT', body: {favorite: !was}});
+    toast(was ? `${c.number} ${c.name} isn't a favorite now` : `${c.number} ${c.name} is a favorite`);
+  } catch (e) { set(was); drawGuide(); toast("Couldn't save the favorite: " + e.message); }
 }
 
 // ---- search ----

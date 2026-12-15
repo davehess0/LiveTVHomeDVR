@@ -42,6 +42,9 @@ type App struct {
 	refresh chan struct{} // ask the refresh loop to reload now
 	loaded  atomic.Bool   // the channel list has loaded once (recordings wait for it at startup)
 	listen  string        // the address served on (browser playback reads live TV from it)
+
+	myFavs map[string]bool // channel id → favorite or not, as chosen in the DVR (myfavorites.go); under mu
+	favMu  sync.Mutex      // one favorites change at a time
 }
 
 func env(name, def string) string {
@@ -86,6 +89,9 @@ func main() {
 	a.recs = newRecStore(filepath.Join(a.cfgDir, "recordings.json"))
 	if err := a.recs.load(); err != nil {
 		fatalf("Can't read the recordings list: %v", err)
+	}
+	if err := a.loadFavorites(); err != nil {
+		fatalf("Can't read %s: %v", a.favoritesPath(), err)
 	}
 	a.rules = newRuleStore(filepath.Join(a.cfgDir, "rules.json"))
 	if err := a.rules.load(); err != nil {
