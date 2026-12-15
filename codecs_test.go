@@ -68,6 +68,7 @@ func TestCodecChecks(t *testing.T) {
 	codecs.Lock()
 	codecs.m = nil
 	codecs.Unlock()
+	a.channels, a.byID = nil, map[string]*Channel{} // only this test's channels
 	for _, c := range []*Channel{
 		{ID: "m3u-1-1", Number: "1001", Name: "H264", Source: "m3u-1", Upstream: provider.URL + "/h264.ts"},
 		{ID: "m3u-1-2", Number: "1002", Name: "MPEG2", Source: "m3u-1", Upstream: provider.URL + "/mpeg2.ts"},
