@@ -451,11 +451,11 @@ func copyHLS(ctx context.Context, body string, base *url.URL, w io.Writer, onByt
 				told = true
 				switch {
 				case p.initURI != "":
-					evCtx(ctx, "HLS", "%s: fMP4 segments", hostOf(s.uri))
+					ev("HLS", "%s: fMP4 segments", hostOf(s.uri))
 				case skipped > 0:
-					evCtx(ctx, "HLS", "%s: left out %d bytes ahead of the video in each segment", hostOf(s.uri), skipped)
+					ev("HLS", "%s: left out %d bytes ahead of the video in each segment", hostOf(s.uri), skipped)
 				case skipped < 0:
-					evCtx(ctx, "WARN", "%s: the segments aren't MPEG-TS video", hostOf(s.uri))
+					ev("WARN", "%s: the segments aren't MPEG-TS video", hostOf(s.uri))
 				}
 			}
 			last = s.seq
@@ -598,11 +598,11 @@ func copyHLSWithAudio(ctx context.Context, p hlsPlaylist, base *url.URL, audioUR
 				told = true
 				switch {
 				case mux.videoHasAudio():
-					evCtx(ctx, "HLS", "%s: the sound is in the video already", hostOf(s.uri))
+					ev("HLS", "%s: the sound is in the video already", hostOf(s.uri))
 				case ab != nil:
-					evCtx(ctx, "HLS", "%s: video and its separate sound, joined", hostOf(s.uri))
+					ev("HLS", "%s: video and its separate sound, joined", hostOf(s.uri))
 				default:
-					evCtx(ctx, "WARN", "%s: the separate sound didn't come", hostOf(s.uri))
+					ev("WARN", "%s: the separate sound didn't come", hostOf(s.uri))
 				}
 			}
 			if _, err := tw.Write(out); err != nil {

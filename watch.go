@@ -131,12 +131,13 @@ func (a *App) startWatch(r *http.Request, channelID, recordingID string, start f
 			in.headers += "X-Api-Key: " + a.apiKey + "\r\n"
 		}
 		if !isTunerSource(ch.Source) { // IPTV: usually H.264, but not always
-			if h, ok := knownH264(ch.ID); ok { // checked after the channels loaded (codecs.go)
+			id := ch.ID
+			if h, ok := knownH264(id, time.Now()); ok { // found when it was last watched (codecs.go)
 				in.h264 = h
-				id := ch.ID
-				in.onFail = func() { a.forgetCodec(id) } // the channel changed: check it again next time
-			} else {
-				in.h264 = probeH264(r.Context(), ff, in.url, in.headers) // not checked yet: look now
+				in.onFail = func() { a.forgetCodec(id) } // the channel changed: look again next time
+			} else if h, found := probeCodec(r.Context(), ff, in.url, in.headers); found {
+				in.h264 = h
+				a.rememberCodec(id, h)
 			}
 		}
 		if ch.HLS {
@@ -227,6 +228,15 @@ var h264Re = regexp.MustCompile(`Stream #\d+:\d+[^:]*: Video: h264`)
 
 // probeH264 reports whether a source's video is H.264 (a few seconds' look at it).
 func probeH264(ctx context.Context, ff, src, headers string) bool {
+	h, _ := probeCodec(ctx, ff, src, headers)
+	return h
+}
+
+var videoRe = regexp.MustCompile(`Stream #\d+:\d+[^:]*: Video: `)
+
+// probeCodec is probeH264, also telling whether any video was found at all (false: the stream
+// didn't open, so there's no answer worth keeping).
+func probeCodec(ctx context.Context, ff, src, headers string) (h264, found bool) {
 	c, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	args := []string{"-hide_banner", "-nostdin"}
@@ -234,7 +244,7 @@ func probeH264(ctx context.Context, ff, src, headers string) bool {
 		args = append(args, "-headers", headers)
 	}
 	b, _ := exec.CommandContext(c, ff, append(args, "-t", "0.1", "-i", src)...).CombinedOutput()
-	return h264Re.Match(b)
+	return h264Re.Match(b), videoRe.Match(b)
 }
 
 // vaapiSEI: the extra data the Intel-graphics encoder writes into the video. Not "a53_cc" (the
@@ -358,12 +368,6 @@ func (l *ffLog) errors() string {
 
 var streamLine = regexp.MustCompile(`Stream #0:\d+[^:]*: (Video|Audio): ([^,\s]+)`)
 var mapLine = regexp.MustCompile(`(?m)Stream #0:\d+ -> #0:\d+ \((.*)\)\s*$`)
-
-func (l *ffLog) headText() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.head.String()
-}
 
 // found: "video h264, audio ac3 (ac3 → aac)" from what ffmpeg printed on starting.
 func (l *ffLog) found() string {

@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,24 +11,56 @@ import (
 	"time"
 )
 
-// A video check holds a connection only until someone else wants one: it doesn't count against the
-// source's limit, and it's stopped the moment a viewer or recording takes a tuner there.
-func TestCheckGivesWay(t *testing.T) {
-	tu := newTuners()
-	tu.setLimits(map[string]int{"m3u-1": 1})
-	stopped := false
-	check := tu.acquire("m3u-1", checkKind, "1 One", "checking the video", func() { stopped = true })
-	if check == nil {
-		t.Fatal("no tuner for the check")
+// A channel's video is remembered when it's watched, kept for 30 days, and forgotten if it turns
+// out wrong; nothing is saved for a stream that didn't open.
+func TestRememberCodec(t *testing.T) {
+	a := &App{cfgDir: t.TempDir()}
+	if err := a.loadCodecs(); err != nil {
+		t.Fatal(err)
 	}
-	if l := tu.acquire("m3u-1", "live", "2 Two", "web player", nil); l == nil {
-		t.Fatal("the check stood in a viewer's way")
+	now := time.Now()
+	if _, ok := knownH264("m3u-1-1", now); ok {
+		t.Fatal("a channel never watched has no answer")
 	}
-	if !stopped {
-		t.Error("the check wasn't stopped for the viewer")
+	a.rememberCodec("m3u-1-1", true)
+	a.rememberCodec("m3u-1-2", false)
+	codecs.Lock()
+	codecs.m = nil
+	codecs.Unlock()
+	if err := a.loadCodecs(); err != nil { // saved and read back
+		t.Fatal(err)
 	}
-	if l := tu.acquire("m3u-1", "record", "3 Three", "show", nil); l != nil {
-		t.Error("two streams on a source with one")
+	if h, ok := knownH264("m3u-1-1", now); !ok || !h {
+		t.Errorf("m3u-1-1: %v %v, want H.264", h, ok)
+	}
+	if h, ok := knownH264("m3u-1-2", now); !ok || h {
+		t.Errorf("m3u-1-2: %v %v, want converted", h, ok)
+	}
+	if _, ok := knownH264("m3u-1-1", now.Add(codecRecheck+time.Hour)); ok {
+		t.Error("after 30 days a channel is looked at again")
+	}
+	a.forgetCodec("m3u-1-1")
+	if _, ok := knownH264("m3u-1-1", now); ok {
+		t.Error("forgotten, but still known")
+	}
+}
+
+// With ffmpeg: the look at a stream tells H.264 from other video, and a stream that doesn't open.
+func TestProbeCodec(t *testing.T) {
+	ff := ffmpegPath()
+	if ff == "" {
+		t.Skip("ffmpeg isn't installed")
+	}
+	dir := t.TempDir()
+	ctx := context.Background()
+	if h, found := probeCodec(ctx, ff, sample(t, ff, dir, "h264.ts", "libx264", 2), ""); !h || !found {
+		t.Errorf("H.264 sample: %v %v", h, found)
+	}
+	if h, found := probeCodec(ctx, ff, sample(t, ff, dir, "mpeg2.ts", "mpeg2video", 2), ""); h || !found {
+		t.Errorf("MPEG-2 sample: %v %v", h, found)
+	}
+	if _, found := probeCodec(ctx, ff, filepath.Join(dir, "missing.ts"), ""); found {
+		t.Error("a stream that didn't open has no answer")
 	}
 }
 
@@ -46,77 +76,6 @@ func sample(t *testing.T, ff, dir, name, codec string, secs int) string {
 		t.Fatalf("making %s: %v\n%s", name, err, out)
 	}
 	return path
-}
-
-// With ffmpeg: after the channels load, each IPTV channel's video is looked at once and saved;
-// Watch then uses the saved answer.
-func TestCodecChecks(t *testing.T) {
-	ff := ffmpegPath()
-	if ff == "" {
-		t.Skip("ffmpeg isn't installed")
-	}
-	dir := t.TempDir()
-	sample(t, ff, dir, "h264.ts", "libx264", 4)
-	sample(t, ff, dir, "mpeg2.ts", "mpeg2video", 4)
-	provider := httptest.NewServer(http.FileServer(http.Dir(dir)))
-	defer provider.Close()
-
-	a := testApp(t, nil)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	a.ctx = ctx
-	codecs.Lock()
-	codecs.m = nil
-	codecs.Unlock()
-	a.channels, a.byID = nil, map[string]*Channel{} // only this test's channels
-	for _, c := range []*Channel{
-		{ID: "m3u-1-1", Number: "1001", Name: "H264", Source: "m3u-1", Upstream: provider.URL + "/h264.ts"},
-		{ID: "m3u-1-2", Number: "1002", Name: "MPEG2", Source: "m3u-1", Upstream: provider.URL + "/mpeg2.ts"},
-		{ID: "m3u-1-3", Number: "1003", Name: "Gone", Source: "m3u-1", Upstream: provider.URL + "/missing.ts"},
-		{ID: "hdhr-X-4.1", Number: "4.1", Name: "Antenna", Source: "hdhr-X", Upstream: provider.URL + "/mpeg2.ts"},
-	} {
-		a.channels = append(a.channels, c)
-		a.byID[c.ID] = c
-	}
-	a.checkCodecs(ctx)
-
-	codecs.Lock()
-	got := codecs.m
-	codecs.Unlock()
-	if !got["m3u-1-1"].H264 || got["m3u-1-1"].Failed {
-		t.Errorf("H.264 channel: %+v", got["m3u-1-1"])
-	}
-	if x, ok := got["m3u-1-2"]; !ok || x.H264 || x.Failed {
-		t.Errorf("MPEG-2 channel: %+v (found %v)", x, ok)
-	}
-	if !got["m3u-1-3"].Failed {
-		t.Errorf("a stream that doesn't open: %+v", got["m3u-1-3"])
-	}
-	if _, ok := got["hdhr-X-4.1"]; ok {
-		t.Error("antenna channels needn't be checked")
-	}
-	if h, ok := knownH264("m3u-1-3"); ok || h {
-		t.Error("a failed check shouldn't count as an answer")
-	}
-
-	// Saved, and nothing is checked again until it's due.
-	b := testApp(t, nil)
-	b.cfgDir = a.cfgDir
-	if err := b.loadCodecs(); err != nil {
-		t.Fatal(err)
-	}
-	if h, ok := knownH264("m3u-1-1"); !ok || !h {
-		t.Error("the H.264 answer wasn't saved")
-	}
-	if due := a.codecsDue(time.Now()); len(due) != 0 {
-		t.Errorf("due again straight away: %d", len(due))
-	}
-	if due := a.codecsDue(time.Now().Add(codecRetry + time.Hour)); len(due) != 1 || due[0].ID != "m3u-1-3" {
-		t.Errorf("after a day only the failed one is tried again: %v", due)
-	}
-	if a.tuners.inUse("m3u-1") != 0 {
-		t.Error("a check kept its connection")
-	}
 }
 
 // With ffmpeg: live video starts with 1-second pieces, then 4-second ones.

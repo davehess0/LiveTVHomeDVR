@@ -101,9 +101,6 @@ func (a *App) join(ch *Channel, kind, label string) (*sub, *hub, error) {
 		}
 		if h == nil {
 			ctx, cancel := context.WithCancel(a.ctx)
-			if kind == checkKind {
-				ctx = quietly(ctx)
-			}
 			lease := a.tuners.acquire(ch.Source, kind, ch.Number+" "+ch.Name, label, cancel)
 			if lease == nil {
 				cancel()
@@ -207,13 +204,11 @@ func (h *hub) leave(s *sub) {
 // other recording may take back) while a recording is on it.
 func (h *hub) relabel() {
 	h.mu.Lock()
-	kind := checkKind // only a video check (codecs.go): gives way to anyone
+	kind := "live"
 	var labels []string
 	for s := range h.subs {
 		if s.kind == "record" {
 			kind = "record"
-		} else if s.kind != checkKind && kind != "record" {
-			kind = "live"
 		}
 		labels = append(labels, s.label)
 	}

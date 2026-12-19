@@ -116,7 +116,6 @@ func main() {
 	go func() { defer crashReport(); a.postLoop(ctx) }()
 	go func() { defer crashReport(); a.watchReaper(ctx) }()
 	go func() { defer crashReport(); a.favoritesLoop(ctx) }()
-	go func() { defer crashReport(); a.codecLoop(ctx) }()
 	go func() { defer crashReport(); a.usageLoop(ctx) }()
 	go func() {
 		defer crashReport()
