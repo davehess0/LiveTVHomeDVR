@@ -87,16 +87,25 @@ func (a *App) needsPost(r Recording) bool {
 	detect, convert := a.settings.DetectCommercials, a.settings.Convert
 	a.mu.RUnlock()
 	return (detect && r.CommercialsVersion < detectorVersion()) || (convert != "" && convert != "off" && !r.Converted && !r.AlreadyH264) ||
-		(detect && a.wantsCut(r)) || !r.FrameRateChecked || (r.Cut && !r.Restamped)
+		(detect && a.wantsCut(r)) || !r.FrameRateChecked || needsRestamp(r)
 }
 
-// wantsCut: cutting is on, and this recording has the stream's own ad markers and hasn't been cut
-// or converted yet (the markers are byte positions in the original file).
+// needsRestamp: the file is Pluto's pieces joined (cut or not), each with its own clock starting
+// again from about 0, and its timestamps haven't been rewritten yet. Uncut ones need it as much as
+// cut ones: a player's position jumps back at every ad, so it never matches the marked breaks
+// (no "Commercial · OK to skip"), and skipping to the end of a break lands somewhere else.
+func needsRestamp(r Recording) bool {
+	return (r.Cut || len(r.Clips) > 1) && !r.Restamped
+}
+
+// wantsCut: cutting is on, and this recording has the stream's own ad markers and hasn't been cut,
+// converted or restamped yet (the markers are byte positions in the original file, and those
+// rewrite it).
 func (a *App) wantsCut(r Recording) bool {
 	a.mu.RLock()
 	cut := a.settings.CutCommercials
 	a.mu.RUnlock()
-	return cut && len(r.Clips) > 1 && !r.Cut && !r.Converted
+	return cut && len(r.Clips) > 1 && !r.Cut && !r.Converted && !r.Restamped
 }
 
 func (a *App) postProcess(ctx context.Context, id string) {
@@ -137,7 +146,11 @@ func (a *App) postProcess(ctx context.Context, id string) {
 	// The stream's own markers (Pluto): exact, so the ads can be cut out, not just skipped.
 	fromClips := false
 	if detect && (r.CommercialsVersion < detectorVersion() || a.wantsCut(r)) && len(r.Clips) > 1 {
-		if plan, ok := planShow(r, fileSize(path)); ok {
+		size := fileSize(path)
+		if n := len(r.Clips); r.Restamped && n > 0 && r.Clips[n-1].To > size {
+			size = r.Clips[n-1].To // the markers are positions in the file as recorded, before restamping
+		}
+		if plan, ok := planShow(r, size); ok {
 			fromClips = true
 			if a.wantsCut(r) {
 				a.recs.update(id, func(x *Recording) { x.Post = "Cutting out the commercials" })
@@ -169,11 +182,13 @@ func (a *App) postProcess(ctx context.Context, id string) {
 		}
 	}
 
-	// A cut recording is the show's pieces back to back, and Pluto starts each piece's clock again
+	// Pluto's pieces (show and ads, or after cutting just the show's) each start their clock again
 	// from about 0: a player reading the file sees time jump back every few minutes. It works out
 	// the length from the first and last timestamps (a two-hour film came out as 5 minutes) and
-	// stops there. ffmpeg rewrites the timestamps to run straight through, without re-encoding.
-	if cur, ok := a.recs.get(id); ok && cur.Cut && !cur.Restamped {
+	// stops there, and its position doesn't match the marked commercial breaks, so they can't be
+	// skipped. ffmpeg rewrites the timestamps to run straight through, without re-encoding. Runs
+	// after cutting (if that's on): once restamped, a recording isn't cut any more (wantsCut).
+	if cur, ok := a.recs.get(id); ok && needsRestamp(cur) {
 		if missing() {
 			return
 		}
@@ -189,9 +204,9 @@ func (a *App) postProcess(ctx context.Context, id string) {
 			}
 		})
 		if err != nil {
-			ev("WARN", "%s %s: couldn't fix the timestamps after cutting (%v) · players may stop early", r.Title, r.Episode, err)
+			ev("WARN", "%s %s: couldn't fix the timestamps (%v) · players may stop early or not offer to skip the ads", r.Title, r.Episode, err)
 		} else {
-			ev("DONE", "%s %s · timestamps fixed after cutting", r.Title, r.Episode)
+			ev("DONE", "%s %s · timestamps fixed", r.Title, r.Episode)
 		}
 		a.recs.save()
 	}

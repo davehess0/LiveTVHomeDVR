@@ -57,7 +57,7 @@ type Recording struct {
 	// stitched-in ads (Pluto's) are known exactly. Cut: the ads have been cut out of the file.
 	Clips    []ClipRun `json:"clips,omitempty"`
 	Cut      bool      `json:"cut,omitempty"`
-	// Restamped: after the cut, the timestamps were rewritten to run straight through (see restampTS).
+	// Restamped: the timestamps of Pluto's joined pieces (cut or not) were rewritten to run straight through (see restampTS).
 	Restamped bool    `json:"restamped,omitempty"`
 	Duration  float64 `json:"duration,omitempty"` // the file's length in seconds, once it's known to differ from the guide's
 

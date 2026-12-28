@@ -114,3 +114,26 @@ func TestPostProcessMissingFile(t *testing.T) {
 		t.Errorf("still shows %q", r.Post)
 	}
 }
+
+// Pluto recordings with the ads only marked (not cut) are restamped too, and once restamped they're
+// not cut any more: the markers are byte positions in the file as it was recorded.
+func TestRestampUncutPluto(t *testing.T) {
+	clips := []ClipRun{{Clip: "show", From: 0, To: 100}, {Clip: "ad", From: 100, To: 120}}
+	if !needsRestamp(Recording{Clips: clips}) {
+		t.Error("an uncut recording of Pluto's pieces should be restamped")
+	}
+	if !needsRestamp(Recording{Cut: true}) {
+		t.Error("a cut recording should be restamped")
+	}
+	if needsRestamp(Recording{Clips: clips, Restamped: true}) || needsRestamp(Recording{}) {
+		t.Error("restamped, or not Pluto's pieces: nothing to do")
+	}
+	a := &App{}
+	a.settings.CutCommercials = true
+	if !a.wantsCut(Recording{Clips: clips}) {
+		t.Error("should cut an uncut recording with markers")
+	}
+	if a.wantsCut(Recording{Clips: clips, Restamped: true}) {
+		t.Error("shouldn't cut a restamped recording: its markers no longer match the file")
+	}
+}
