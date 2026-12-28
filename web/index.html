@@ -255,27 +255,22 @@ body.compact .chname .cht > span { display: none; }
       </div>
       <div class="gscroll"><div class="grid" id="grid"></div></div>
     </section>
-
-    <div class="row" style="margin-top: 22px">
-      <section class="glass panel wide" aria-label="Event log">
-        <h2 style="margin-bottom: 10px">Event log</h2>
-        <div id="log" class="log"></div>
-      </section>
-      <section class="glass panel side" aria-label="Coming up">
-        <h2 style="margin-bottom: 12px">Coming up</h2>
-        <div id="upnext" class="list"></div>
-      </section>
-    </div>
   </div>
 
   <div id="recordings" class="tab" hidden>
     <div class="row">
       <section id="now" class="glass panel wide" aria-label="Recording now"></section>
-      <section class="glass panel side" aria-label="Tuners and storage">
-        <h2 style="margin-bottom: 12px">Tuners</h2>
-        <div id="tuners" class="list"></div>
-        <div id="storage" style="margin-top: 14px; display: flex; flex-direction: column; gap: 6px"></div>
-      </section>
+      <div class="side" style="display: flex; flex-direction: column; gap: 22px">
+        <section class="glass panel" aria-label="Tuners and storage">
+          <h2 style="margin-bottom: 12px">Tuners</h2>
+          <div id="tuners" class="list"></div>
+          <div id="storage" style="margin-top: 14px; display: flex; flex-direction: column; gap: 6px"></div>
+        </section>
+        <section class="glass panel" aria-label="Coming up">
+          <h2 style="margin-bottom: 12px">Coming up</h2>
+          <div id="upnext" class="list"></div>
+        </section>
+      </div>
     </div>
 
     <div class="row" style="margin-top: 22px">
@@ -360,6 +355,12 @@ body.compact .chname .cht > span { display: none; }
           <label class="f">Address<input id="hdhrurl" required placeholder="192.168.1.50"></label>
           <button class="btn" style="justify-self: start">Add tuner</button>
         </form></details>
+      </section>
+    </div>
+    <div class="row" style="margin-top: 22px">
+      <section class="glass panel wide" aria-label="Event log">
+        <h2 style="margin-bottom: 10px">Event log</h2>
+        <div id="log" class="log"></div>
       </section>
     </div>
   </div>
@@ -1190,8 +1191,8 @@ async function refresh() {
     status.sources = status.sources || []; status.streams = status.streams || [];
     state.status = status; state.recs = recs || []; state.rules = rules || [];
     drawStatus();
+    drawLog(evs); drawUpNext();
     if (tab === 'guide') {
-      drawLog(evs); drawUpNext();
       if (Date.now() - guideAt > 60000 || !state.rows.length) { guideAt = Date.now(); await loadGuide(); } else drawGuide();
     }
     if (tab === 'recordings') drawRecordings();
