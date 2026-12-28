@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -135,5 +136,65 @@ func TestRestampUncutPluto(t *testing.T) {
 	}
 	if a.wantsCut(Recording{Clips: clips, Restamped: true}) {
 		t.Error("shouldn't cut a restamped recording: its markers no longer match the file")
+	}
+}
+
+// plutoRecording is an app with one finished recording, of a show with an ad at its end.
+func plutoRecording(t *testing.T, cut bool) (a *App, path string) {
+	t.Helper()
+	t.Setenv("FAKE_FFMPEG", "1")
+	t.Setenv("DVR_FFMPEG", os.Args[0])
+	a = testApp(t, nil)
+	a.settings.DetectCommercials, a.settings.CutCommercials = true, cut
+	path = filepath.Join(a.recDir, "x.ts")
+	if err := os.WriteFile(path, []byte(strings.Repeat("s", 800)+strings.Repeat("a", 200)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a.recs.items["r1"] = &Recording{ID: "r1", Title: "Show", Status: "done", File: "x.ts", End: 1000, FrameRateChecked: true,
+		Clips: []ClipRun{{Clip: "show", To: 800, Sec: 800}, {Clip: "ad", From: 800, To: 1000, Sec: 200, At: 800}}}
+	return a, path
+}
+
+// A cut that fails leaves the recording alone, so the next try can still cut it.
+func TestFailedCutIsTriedAgain(t *testing.T) {
+	a, path := plutoRecording(t, true)
+	if err := os.Mkdir(path+".cut", 0o755); err != nil { // the cut copy can't be written
+		t.Fatal(err)
+	}
+	a.postProcess(context.Background(), "r1")
+	r, _ := a.recs.get("r1")
+	if r.Cut || r.Restamped || !a.needsPost(r) || fileSize(path) != 1000 {
+		t.Fatalf("after a failed cut: cut %v, restamped %v, to do %v, %d bytes", r.Cut, r.Restamped, a.needsPost(r), fileSize(path))
+	}
+	if len(r.Commercials) != 1 || r.Post != "" {
+		t.Errorf("the ads should be marked meanwhile: %v, %q", r.Commercials, r.Post)
+	}
+	if err := os.Remove(path + ".cut"); err != nil {
+		t.Fatal(err)
+	}
+	a.postProcess(context.Background(), "r1")
+	if r, _ = a.recs.get("r1"); !r.Cut || !r.Restamped || fileSize(path) != 800 {
+		t.Errorf("second try: cut %v, restamped %v, %d bytes", r.Cut, r.Restamped, fileSize(path))
+	}
+}
+
+// On Windows a recording someone is watching can't be replaced: its timestamps are fixed later.
+func TestRestampWhileWatched(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("only Windows refuses to replace an open file")
+	}
+	a, path := plutoRecording(t, false)
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.postProcess(context.Background(), "r1")
+	f.Close()
+	if r, _ := a.recs.get("r1"); r.Restamped || !a.needsPost(r) {
+		t.Fatal("not restamped, but it won't be tried again")
+	}
+	a.postProcess(context.Background(), "r1")
+	if r, _ := a.recs.get("r1"); !r.Restamped || a.needsPost(r) {
+		t.Error("the second try should have restamped it")
 	}
 }

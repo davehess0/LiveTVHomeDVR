@@ -486,7 +486,7 @@ function drawStatus() {
   } else {
     $('#now').innerHTML = `<div class="dim" style="font-size: 13px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase">Nothing recording</div>
       <h1 style="font-size: 34px; margin-top: 12px">${next ? esc(next.title) : 'Pick a show in the guide'}</h1>
-      <p class="dim" style="margin: 8px 0 0">${next ? `Next recording · ${dayName(next.start)} ${hm(next.start)} on ${esc(next.channelNumber)} ${esc(next.channelName)}` : 'Click any show below to record it, or a whole series.'}</p>`;
+      <p class="dim" style="margin: 8px 0 0">${next ? `Next recording · ${dayName(next.start)} ${hm(next.start)} on ${esc(next.channelNumber)} ${esc(next.channelName)}` : 'Click any show on the Guide tab to record it, or a whole series.'}</p>`;
   }
   document.querySelectorAll('#now [data-watchrec]').forEach(b => b.onclick = () => {
     const r = state.recs.find(x => x.id === b.dataset.watchrec);

@@ -156,11 +156,15 @@ func (a *App) postProcess(ctx context.Context, id string) {
 				a.recs.update(id, func(x *Recording) { x.Post = "Cutting out the commercials" })
 				n, err := cutToShow(path, r.Clips, plan.keep)
 				if err != nil {
-					ev("WARN", "%s: couldn't cut the commercials out (%v) · the recording is as it was", r.Title, err)
+					ev("WARN", "%s: couldn't cut the commercials out (%v) · the recording is as it was, and it's tried again when the DVR next starts", r.Title, err)
 					a.recs.update(id, func(x *Recording) {
 						x.Post, x.CommercialsChecked, x.Commercials = "", true, plan.breaks
 						x.CommercialsVersion = detectorVersion()
 					})
+					a.recs.save()
+					// Leave the file alone, so the cut can be tried again: restamping or converting
+					// it would move the markers for good (wantsCut).
+					return
 				} else {
 					a.recs.update(id, func(x *Recording) {
 						x.Post, x.Cut, x.Bytes, x.Duration = "", true, n, plan.showSec
@@ -198,7 +202,9 @@ func (a *App) postProcess(ctx context.Context, id string) {
 			return
 		}
 		a.recs.update(id, func(x *Recording) {
-			x.Post, x.Restamped = "", true // once either way: a file ffmpeg can't remux won't do better next time
+			// Once, even if ffmpeg can't remux the file: it won't do better next time. But if only
+			// replacing the original failed (on Windows, someone is watching it), try again later.
+			x.Post, x.Restamped = "", !errors.Is(err, errNotReplaced)
 			if err == nil {
 				x.Bytes = fileSize(path)
 			}
@@ -490,6 +496,9 @@ func convertH264(ctx context.Context, ff, path, mode string, progress func(int))
 	return os.Rename(out, path)
 }
 
+// errNotReplaced: the new file was made, but couldn't take the original's place.
+var errNotReplaced = errors.New("couldn't replace the original")
+
 // restampTS rewrites an MPEG-TS file's timestamps to run on without jumps, copying the video and
 // audio as they are. ffmpeg treats a jump of more than 10 s in a TS input as a discontinuity and
 // carries the clock on across it. The original is replaced only once the new file is complete.
@@ -511,7 +520,10 @@ func restampTS(ctx context.Context, ff, path string) error {
 	if n, was := fileSize(out), fileSize(path); n < was*8/10 || n > was*12/10 {
 		return fmt.Errorf("ffmpeg made a file of %d bytes from %d", n, was)
 	}
-	return os.Rename(out, path)
+	if err := os.Rename(out, path); err != nil {
+		return fmt.Errorf("%w: %v", errNotReplaced, err)
+	}
+	return nil
 }
 
 // mediaDuration is a file's length in seconds, from ffmpeg's description of it (0 if unknown).

@@ -19,6 +19,14 @@ func TestMain(m *testing.M) {
 			_ = os.WriteFile(out, []byte("#EXTM3U\n#EXT-X-TARGETDURATION:4\n"), 0o644)
 			time.Sleep(time.Minute)
 		}
+		if strings.HasSuffix(out, ".restamp.tmp") { // restampTS: a copy of the input will do
+			for i, x := range os.Args {
+				if x == "-i" {
+					b, _ := os.ReadFile(os.Args[i+1])
+					_ = os.WriteFile(out, b, 0o644)
+				}
+			}
+		}
 		os.Exit(0)
 	}
 	os.Exit(m.Run())
