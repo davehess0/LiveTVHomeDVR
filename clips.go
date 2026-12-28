@@ -197,6 +197,7 @@ func cutToShow(path string, runs []ClipRun, keep []bool) (int64, error) {
 		os.Remove(tmp)
 		return 0, err
 	}
+	in.Close() // Windows won't replace a file that's still open
 	if err := os.Rename(tmp, path); err != nil {
 		os.Remove(tmp)
 		return 0, err
