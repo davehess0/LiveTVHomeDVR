@@ -501,6 +501,15 @@ func (a *App) apiAddSource(w http.ResponseWriter, r *http.Request) {
 	}
 	s.ID = s.Kind + "-" + newID()
 	a.mu.Lock()
+	if s.Kind == "m3u" {
+		for _, existing := range a.settings.Sources {
+			if existing.Kind == "m3u" {
+				a.mu.Unlock()
+				fail(w, 409, "only one IPTV source is allowed; remove the existing one first")
+				return
+			}
+		}
+	}
 	a.settings.Sources = append(a.settings.Sources, s)
 	a.mu.Unlock()
 	if err := a.saveSettings(); err != nil {

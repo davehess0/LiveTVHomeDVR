@@ -317,6 +317,7 @@ body.compact .chname .cht > span { display: none; }
       </section>
       <section class="glass panel side" aria-label="Add a source" style="display: flex; flex-direction: column; gap: 18px">
         <details class="fold" id="fold-m3u"><summary><h2>Add an IPTV source</h2></summary>
+        <p id="m3ufull" class="dim" style="margin: 10px 0 0; font-size: 13px" hidden>You can have one IPTV source at a time. To use a different one, remove the current one first.</p>
         <form id="addm3u">
           <label class="f">Name<input id="m3uname" placeholder="My provider"></label>
           <label class="f">Playlist (M3U) address<input id="m3uurl" required placeholder="http://…/playlist.m3u"></label>
@@ -886,6 +887,8 @@ function drawRecordings() {
 }
 function drawSources() {
   const s = state.status;
+  const full = (s.sources || []).some(x => x.kind === 'm3u'); // one IPTV source at a time
+  $('#addm3u').hidden = full; $('#m3ufull').hidden = !full;
   $('#srclist').innerHTML = (s.sources || []).map(x => `<div class="pill card" style="flex-direction: row; align-items: center; gap: 12px; flex-wrap: wrap">
     <span class="badge ${x.error && !x.channels ? 'rec' : 'idle'}">${x.kind === 'hdhomerun' ? 'TUNER' : 'IPTV'}</span>
     <div style="flex: 1 1 260px; min-width: 0"><b>${esc(x.name)}</b><div class="mono dim" style="font-size: 12px; word-break: break-all">${esc(x.url)} · ${x.channels} channels · ${x.airings} listings${x.tunerCount ? ' · ' + x.inUse + ' of ' + x.tunerCount + ' tuners in use' : ''}</div>

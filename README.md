@@ -1,6 +1,6 @@
 # Live TV Home DVR
 
-A small DVR server for HDHomeRun tuners and IPTV playlists, built to run in Docker on a NAS. It records shows, keeps a library, and serves live TV and recordings to [Live TV Home](https://github.com/davehess0/LiveTVLauncher), the Android TV launcher it was made for, or to any player that takes an M3U playlist with an XMLTV guide.
+A small DVR server for HDHomeRun tuners and an IPTV playlist, built to run in Docker on a NAS. It records shows, keeps a library, and serves live TV and recordings to [Live TV Home](https://github.com/davehess0/LiveTVLauncher), the Android TV launcher it was made for, or to any player that takes an M3U playlist with an XMLTV guide.
 
 It's one Go program with no outside libraries. It uses about 20–50 MB of memory, and the image runs on Intel/AMD, 64-bit ARM and 32-bit ARM. That covers most NAS boxes and the Raspberry Pi.
 
@@ -8,7 +8,7 @@ It's one Go program with no outside libraries. It uses about 20–50 MB of memor
 
 ## What it does
 
-- **Sources:** HDHomeRun tuners, found automatically or added by address, with HDHomeRun's free 24-hour guide. Also IPTV playlists (M3U, including Xtream `get.php` links) with XMLTV guides, plain or `.gz`. For an IPTV source, **Sources → Categories** picks which of the playlist's categories (groups) become channels, with search, All / None and a channel count. Categories the provider adds later are included until you leave them out.
+- **Sources:** HDHomeRun tuners, found automatically or added by address, with HDHomeRun's free 24-hour guide. Also one IPTV playlist (M3U, including Xtream `get.php` links) with an XMLTV guide, plain or `.gz`; to switch to another, remove the current one first. For an IPTV source, **Sources → Categories** picks which of the playlist's categories (groups) become channels, with search, All / None and a channel count. Categories the provider adds later are included until you leave them out.
 - **Recording:** click a show in the guide and choose:
   - **Record this episode:** just that airing.
   - **Record new episodes:** every first airing of the show from now on.
@@ -41,7 +41,7 @@ docker run -d --name livetvhomedvr --network host --restart unless-stopped \
   ghcr.io/davehess0/livetvhomedvr:latest
 ```
 
-Then open `http://<that machine>:8866`. Your HDHomeRun should appear under **Sources** within a few seconds. Add IPTV playlists there too.
+Then open `http://<that machine>:8866`. Your HDHomeRun should appear under **Sources** within a few seconds. Add an IPTV playlist there too.
 
 Or with Docker Compose, using [`docker-compose.yml`](docker-compose.yml) from this repo: `docker compose up -d`.
 
@@ -468,7 +468,7 @@ With `DVR_API_KEY` set, send it as an `X-Api-Key` header. A link a player opens 
 | `DELETE /api/rules/<id>` | Remove a series and the recordings it scheduled that haven't started |
 | `GET /api/settings`, `PUT /api/settings` `{"padBeforeSec", "padAfterSec"}` | How early recordings start and how late they run (0–1800 s) |
 | `GET /api/events` | The event log, newest first |
-| `GET /api/sources`, `POST /api/sources`, `DELETE /api/sources/<id>` | Sources |
+| `GET /api/sources`, `POST /api/sources`, `DELETE /api/sources/<id>` | Sources. Adding a second IPTV source is refused (409) |
 | `POST /api/refresh` | Reload channels and guides now (they reload every 2 hours on their own) |
 | `GET /live/<channel id>` | A live channel's stream |
 | `GET /small/live/<channel id>.m3u8?c=<device>` | The channel as 720p H.264 HLS, for away from home. Redirects to the stream's playlist. The device's previous one ends. |

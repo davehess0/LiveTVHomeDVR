@@ -49,3 +49,27 @@ func TestAppFiles(t *testing.T) {
 		t.Errorf("the API answered without its key: %d", w.Code)
 	}
 }
+
+// One IPTV source at a time: a second is refused until the first is removed. Tuners aren't limited.
+func TestOneIPTVSource(t *testing.T) {
+	a := testApp(t, nil)
+	h := a.routes()
+	send := func(method, path, body string, want int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, homeRequest(method, path, strings.NewReader(body)))
+		if w.Code != want {
+			t.Fatalf("%s %s %s: %d %s, want %d", method, path, body, w.Code, w.Body.String(), want)
+		}
+	}
+	iptv := `{"kind": "m3u", "url": "http://example.com/list.m3u"}`
+	send("POST", "/api/sources", iptv, 200)
+	send("POST", "/api/sources", iptv, 409)
+	send("POST", "/api/sources", `{"kind": "hdhomerun", "url": "192.168.1.50"}`, 200)
+	send("POST", "/api/sources", `{"kind": "hdhomerun", "url": "192.168.1.51"}`, 200)
+	if n := len(a.settings.Sources); n != 3 {
+		t.Fatalf("%d sources, want 3", n)
+	}
+	send("DELETE", "/api/sources/"+a.settings.Sources[0].ID, "", 200)
+	send("POST", "/api/sources", iptv, 200)
+}
