@@ -158,3 +158,38 @@ func TestPlanShowPlutoAdsDec2026(t *testing.T) {
 		}
 	}
 }
+
+// Tommy Boy from Pluto's Paramount Movie Channel (Dec 2026): with no ads to show, Pluto filled every
+// break with its own animation, which is a named clip like a show's. Over a film's ten breaks it adds
+// up to 20 minutes, long enough to pass for a programme, so it was kept and no breaks were found.
+func TestPlanShowPlutoFiller(t *testing.T) {
+	const (
+		movie  = "https://siloh-ns1.plutotv.net/861_Paramount_Pictures_LF/clip/624dd688d555610013885934_Tommy_Boy/1080pDRM/20250129_132400/hls/4543837-4927511/hls_300-00000.ts"
+		filler = "https://siloh-ns1.plutotv.net/clip/58e5371aad8e9c364d55f5d3_ptv-7424adbumperanimationdotsinverted30_30fps/720p/hls_300-00000.ts"
+	)
+	h := time.Now().Truncate(time.Hour)
+	acts := []float64{781, 490, 558, 562, 564, 595, 642, 353, 384, 632, 262}
+	var parts []any
+	for i, sec := range acts {
+		if i > 0 {
+			parts = append(parts, filler, 120.0)
+		}
+		parts = append(parts, movie, sec)
+	}
+	check := func(t *testing.T, r Recording, wantShow float64, wantPieces int) {
+		t.Helper()
+		p, ok := planShow(r, r.Clips[len(r.Clips)-1].To)
+		if !ok {
+			t.Fatal("should plan from the clips")
+		}
+		if p.showSec != wantShow || len(p.breaks) != wantPieces {
+			t.Errorf("show %.0f s with %d breaks, want %.0f s with %d", p.showSec, len(p.breaks), wantShow, wantPieces)
+		}
+	}
+	check(t, Recording{Start: h.Unix(), End: h.Add(2 * time.Hour).Unix(), Clips: runsFor(h, parts...)}, 5823, 10)
+
+	// A double bill with the filler only in the shorter episode's breaks: both episodes stay.
+	r := Recording{Start: h.Unix(), End: h.Add(2 * time.Hour).Unix(), Clips: runsFor(h,
+		act1, 1500.0, ad1, 120.0, prev, 700.0, filler, 300.0, prev, 700.0, filler, 300.0)}
+	check(t, r, 2900, 3)
+}

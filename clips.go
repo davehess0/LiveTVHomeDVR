@@ -83,10 +83,33 @@ func planShow(r Recording, fileSize int64) (showPlan, bool) {
 	if total <= 0 || byClip[main] < 0.4*total || len(byClip) > len(runs)/2+2 && byClip[main] < 0.6*total {
 		return showPlan{}, false
 	}
+	// Where each clip first and last comes up, to spot filler: Pluto's own animation, played in breaks
+	// it has no ads for, is a named clip like a show's, and over a film adds up to a programme's length.
+	// But it comes up between the pieces of something longer, which a programme never does.
+	firstRun, lastRun := map[string]int{}, map[string]int{}
+	for i, c := range runs {
+		if _, ok := firstRun[c.Clip]; !ok {
+			firstRun[c.Clip] = i
+		}
+		lastRun[c.Clip] = i
+	}
+	filler := func(clip string) bool {
+		for i, c := range runs {
+			if c.Clip != clip {
+				continue
+			}
+			for d, sec := range byClip {
+				if sec > byClip[clip] && firstRun[d] < i && i < lastRun[d] {
+					return true
+				}
+			}
+		}
+		return false
+	}
 	isShow := map[string]bool{main: true}
 	named := !strings.HasPrefix(main, "dir:") // the show is a named clip: so is any more of it
 	for c, sec := range byClip {
-		if c == main || sec < minShowSec || (named && strings.HasPrefix(c, "dir:")) {
+		if c == main || sec < minShowSec || (named && strings.HasPrefix(c, "dir:")) || filler(c) {
 			continue
 		}
 		// Long enough to be a programme: part of this show if it mostly aired within its times.
